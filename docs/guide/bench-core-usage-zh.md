@@ -73,7 +73,7 @@ pip install -e ".[cubesandbox]"       # --provider cubesandbox
 > `405 Method Not Allowed`(表现为 `--provider aenv` 时所有沙箱创建失败、`total=0`)。
 > `pyproject.toml` 已 pin `e2b==2.46.0`,直接 `pip install -e .` 即带上;不要把版本浮动越过它。
 > e2b 云端不受影响,仅 AENV 服务端需等其跟进新 API 形状后才能放开。
-
+>
 > 验证安装:`bench-core --provider fake --config config/common/browser.yaml --create-only -n 1`
 > 能跑通即内核 + CLI + 配置解析全部就绪(fake 不需要任何 SDK)。
 
