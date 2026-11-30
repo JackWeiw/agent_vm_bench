@@ -80,9 +80,18 @@ aenv:
   # Kunpeng CL -- both bind at silicon granularity; NUMA only when the host
   # exposes no L3 domains); l3 / numa / socket force a level; config = legacy
   # arithmetic below (also the fallback when sysfs detection finds nothing).
+  # ccl_cpuset_root (optional, cgroup v1): e.g. /sys/fs/cgroup/cpuset/aenv --
+  # then each firecracker is MOVED into <root>/numa<N> (cpuset.cpus = the
+  # node's CPUs, cpuset.mems = the node, cpuset.memory_migrate=1) instead of
+  # affinity-only, so guest RAM -- already-faulted pages included -- lands on
+  # the sandbox's node. ccl_granularity is ignored in this mode (node-granular
+  # by construction). Start the AENV server inside <root> to cap the whole tree
+  # (cpus/mems, e.g. one socket's nodes); its cpuset.cpus also caps the
+  # round-robin set.
   # ccl_bind: true             # active only with replay.mode exec_only / exec_ephemeral
                                # (e.g. an oversub sweep overriding mode); no-op in lifecycle
   # ccl_granularity: auto
+  # ccl_cpuset_root: /sys/fs/cgroup/cpuset/aenv
   # ccl_total_count: 24      # fallback arithmetic topology only (new Kunpeng layout)
   # ccl_vcpus_per_ccl: 16    # fallback arithmetic block size
   env:

@@ -132,20 +132,25 @@ def detect_l3_domains(sysfs_root: Path) -> list[set[int]]:
     return [domains[k] for k in sorted(domains)]
 
 
-def detect_numa_domains(sysfs_root: Path) -> list[set[int]]:
-    """Detect NUMA node CPU sets from sysfs, sorted by node id."""
-    domains: dict[int, set[int]] = {}
+def _numa_node_map(sysfs_root: Path) -> dict[int, set[int]]:
+    """Map NUMA node id -> its CPU set (sysfs), sorted by node id."""
+    nodes: dict[int, set[int]] = {}
     try:
         entries = list((sysfs_root / "devices/system/node").iterdir())
     except OSError:
-        return []
+        return nodes
     for entry in entries:
         if not entry.name.startswith("node") or not entry.name[4:].isdigit():
             continue
         cpus = _read_cpulist_file(entry / "cpulist")
         if cpus:
-            domains[int(entry.name[4:])] = cpus
-    return [domains[k] for k in sorted(domains)]
+            nodes[int(entry.name[4:])] = cpus
+    return dict(sorted(nodes.items()))
+
+
+def detect_numa_domains(sysfs_root: Path) -> list[set[int]]:
+    """Detect NUMA node CPU sets from sysfs, sorted by node id."""
+    return list(_numa_node_map(sysfs_root).values())
 
 
 def detect_socket_domains(sysfs_root: Path) -> list[set[int]]:
@@ -351,6 +356,63 @@ def bind_process_all_threads(pid: int, cpus: set[int], max_passes: int = 3) -> t
     return not mismatched and checked > 0, detail
 
 
+def _cpuset_file(root: Path, name: str) -> set[int] | None:
+    """Read a cpuset cpulist file (``cpuset.effective_cpus`` / ``cpuset.cpus``)."""
+    return _read_cpulist_file(root / name)
+
+
+def bind_cpuset_node(pid: int, domain: set[int], cpuset_root: Path, sysfs_root: Path) -> tuple[bool, str]:
+    """Move a firecracker into a NUMA-node cpuset child (CPU + memory in one shot).
+
+    Writes ``<cpuset_root>/numa<N>/cpuset.cpus = domain`` and
+    ``cpuset.mems = <nodes overlapping domain>`` with
+    ``cpuset.memory_migrate = 1``, then moves ``pid`` (all its threads) into
+    that cgroup. The cpuset controller enforces the CPU mask; ``mems`` confines
+    future allocations to the node; ``memory_migrate`` moves pages the process
+    already faulted (guest RAM restored onto the wrong node) -- which neither
+    ``sched_setaffinity`` nor ``mempolicy`` can do from another process.
+
+    ``cpuset_root`` is the parent cgroup the deployment started the AENV server
+    in (its cpus/mems bound the whole tree, e.g. one socket = 1..4 nodes).
+    Nodes are whatever sysfs exposes and the parent's mems allows -- never a
+    fixed count. This function only creates children under the root; a
+    deployment that never created the parent fails here and the caller falls
+    back to plain affinity.
+    """
+    parent_mems = _cpuset_file(cpuset_root, "cpuset.effective_mems") or _cpuset_file(cpuset_root, "cpuset.mems")
+    if not (cpuset_root / "cgroup.procs").is_file():
+        # Not a cgroup mount (missing dir, cpuset v1 disabled, or a plain
+        # directory): creating "files" here would be junk, so degrade to the
+        # caller's affinity fallback instead.
+        return False, f"{cpuset_root} is not a cgroup (no cgroup.procs)"
+    nodes = [
+        n
+        for n, cpus in _numa_node_map(sysfs_root).items()
+        if cpus & domain and (parent_mems is None or n in parent_mems)
+    ]
+    if not nodes:
+        return False, f"no NUMA node overlaps cpus={format_cpu_list(domain)}"
+    target = cpuset_root / ("numa" + "_".join(str(n) for n in nodes))
+    try:
+        target.mkdir(exist_ok=True)
+        (target / "cpuset.cpus").write_text(format_cpu_list(domain), encoding="utf-8")
+        (target / "cpuset.mems").write_text(",".join(str(n) for n in nodes), encoding="utf-8")
+        (target / "cpuset.memory_migrate").write_text("1", encoding="utf-8")
+        (target / "cgroup.procs").write_text(str(pid), encoding="utf-8")
+    except OSError as err:
+        return False, f"cpuset move to {target} failed: {err!r}"
+    allowed = _task_allowed_cpus(pid)
+    detail = f"cgroup={target} nodes={nodes} cpus={format_cpu_list(domain)}"
+    if allowed is None:
+        # Same contract as bind_process_all_threads: a bind with no live
+        # thread to check is NOT a verified bind (the process may have died
+        # before the move took effect).
+        return False, detail + " no_live_thread_to_verify"
+    if allowed != domain:
+        detail += f" effective={format_cpu_list(allowed)}"
+    return bool(allowed) and allowed <= domain, detail
+
+
 class LocalFirecrackerPidResolver:
     """Map sandbox_id -> firecracker pid by reading MMDS instanceID locally.
 
@@ -516,6 +578,11 @@ def bind_ccl_affinity(sandbox_id: str, sandbox_index: int, config: Config) -> bo
     polling: the bind runs after the sandbox is ready, so firecracker's thread
     set already exists and the task sweep covers it; later-spawned threads
     inherit the pinned main thread's mask.
+
+    With ``config.ccl_cpuset_root`` set, the bind instead moves the process
+    into a NUMA-node cpuset child (see :func:`bind_cpuset_node`) so memory --
+    including already-faulted guest RAM -- lands on the same node as the CPUs;
+    a failed move degrades to the plain affinity bind above.
     """
     if not hasattr(os, "sched_setaffinity"):
         logger.warning(
@@ -557,12 +624,36 @@ def bind_ccl_affinity(sandbox_id: str, sandbox_index: int, config: Config) -> bo
             select_err,
         )
         return False
+    cpuset_root_text = str(getattr(config, "ccl_cpuset_root", "") or "")
+    cpuset_root = Path(cpuset_root_text) if cpuset_root_text else None
+    if cpuset_root is not None:
+        # A cpuset memory bind is node-granular: children are named by node, so
+        # rotating over sub-node domains (L3/CCD/CL) would rewrite one child's
+        # cpuset.cpus and silently re-confine the sandboxes already in it.
+        # Force NUMA domains whenever a cpuset root is configured.
+        granularity = str(getattr(config, "ccl_granularity", "auto") or "auto").lower()
+        if granularity != "numa":
+            logger.warning(
+                "ccl_cpuset_root is set; using NUMA-node domains instead of ccl_granularity=%r "
+                "(sub-node domains would share one cpuset child and re-confine each other).",
+                granularity,
+            )
+        numa_domains = detect_numa_domains(_SYSFS_ROOT)
+        if numa_domains:
+            domains, source = numa_domains, "sysfs-numa(cpuset)"
     # Assign from the domains this firecracker may actually use: a cgroup
     # cpuset (or offline CPUs) can rule a whole domain out, and a skipped bind
     # leaves that sandbox unpinned while the remaining domains still give it a
     # private slice of what it is allowed to run on. No restriction -> the full
-    # list, so the mapping is unchanged on an unrestricted host.
+    # list, so the mapping is unchanged on an unrestricted host. A configured
+    # cpuset root also caps the universe at its own cpus, so the round-robin
+    # only ever alternates over the deployment's nodes even when the server
+    # itself was not started inside that cgroup.
     allowed = _task_allowed_cpus(firecracker_pid)
+    if cpuset_root is not None:
+        parent_cpus = _cpuset_file(cpuset_root, "cpuset.effective_cpus") or _cpuset_file(cpuset_root, "cpuset.cpus")
+        if parent_cpus:
+            allowed = parent_cpus if allowed is None else allowed & parent_cpus
     if allowed is not None:
         domains = [d for d in domains if d & allowed] or domains
     domain_idx = sandbox_index % len(domains)
@@ -577,6 +668,23 @@ def bind_ccl_affinity(sandbox_id: str, sandbox_index: int, config: Config) -> bo
         format_cpu_list(domain),
         firecracker_pid,
     )
+    if cpuset_root is not None:
+        if allowed is not None:
+            # The child cpuset must stay inside the parent: a domain straddling
+            # the boundary is trimmed to the CPUs actually allowed.
+            domain = domain & allowed
+        moved, move_detail = bind_cpuset_node(firecracker_pid, domain, cpuset_root, _SYSFS_ROOT)
+        logger.log(
+            logging.INFO if moved else logging.WARNING,
+            "CCL cpuset bind result sandbox=%s domain=%d source=%s %s verified=%s",
+            sandbox_id,
+            domain_idx,
+            source,
+            move_detail,
+            moved,
+        )
+        if moved:
+            return True
     verified, detail = bind_process_all_threads(firecracker_pid, domain)
     logger.log(
         logging.INFO if verified else logging.WARNING,

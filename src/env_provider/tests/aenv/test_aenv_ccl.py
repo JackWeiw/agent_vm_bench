@@ -35,6 +35,7 @@ from env_provider.aenv._ccl import (
     LocalFirecrackerPidResolver,
     RESOLVER,
     bind_ccl_affinity,
+    bind_cpuset_node,
     bind_process_all_threads,
     detect_l3_domains,
     detect_numa_domains,
@@ -362,6 +363,141 @@ def test_bind_ccl_remaps_domains_outside_the_task_cpuset(monkeypatch, tmp_path):
 
     assert bind_ccl_affinity("sbx-9", 0, Config()) is True
     assert masks[999] == set(range(16, 32))
+
+
+def test_bind_cpuset_node_writes_node_cgroup(monkeypatch, tmp_path):
+    # CPU + memory bind in one move: cpuset.cpus = domain, mems = the node it
+    # covers, memory_migrate on (moves already-faulted guest RAM), pid in procs.
+    sysfs = _mk_sysfs(tmp_path / "sys", numa=["0-63", "64-127"])
+    root = tmp_path / "cpuset"
+    root.mkdir()
+    (root / "cgroup.procs").write_text("", encoding="utf-8")  # looks like a cgroup
+    _fake_sched(monkeypatch, lambda pid: [pid], default_mask=set(range(64, 128)))  # post-move mask
+
+    ok, detail = bind_cpuset_node(4321, set(range(64, 128)), root, sysfs)
+
+    target = root / "numa1"
+    assert (target / "cpuset.cpus").read_text() == "64-127"
+    assert (target / "cpuset.mems").read_text() == "1"
+    assert (target / "cpuset.memory_migrate").read_text() == "1"
+    assert (target / "cgroup.procs").read_text() == "4321"
+    assert ok
+    assert "numa1" in detail
+
+
+def test_bind_cpuset_node_unverified_when_pid_has_no_live_thread(tmp_path):
+    # No mask to read back (pid gone / no sched_getaffinity) is NOT a verified
+    # bind -- same contract as bind_process_all_threads.
+    sysfs = _mk_sysfs(tmp_path / "sys", numa=["0-63", "64-127"])
+    root = tmp_path / "cpuset"
+    root.mkdir()
+    (root / "cgroup.procs").write_text("", encoding="utf-8")
+
+    ok, detail = bind_cpuset_node(4321, set(range(64, 128)), root, sysfs)
+
+    assert not ok
+    assert "no_live_thread_to_verify" in detail
+
+
+def test_bind_cpuset_node_false_when_mask_escapes_domain(monkeypatch, tmp_path):
+    # A move that did not take effect (mask still outside the node) is a failed
+    # bind, so the caller logs a WARNING and falls back to affinity.
+    sysfs = _mk_sysfs(tmp_path / "sys", numa=["0-63", "64-127"])
+    root = tmp_path / "cpuset"
+    root.mkdir()
+    (root / "cgroup.procs").write_text("", encoding="utf-8")
+    _fake_sched(monkeypatch, lambda pid: [pid], default_mask=set(range(256)))
+
+    ok, detail = bind_cpuset_node(4321, set(range(64, 128)), root, sysfs)
+
+    assert not ok
+    assert "effective=0-255" in detail
+
+
+def test_bind_cpuset_node_refuses_plain_directory(tmp_path):
+    # A stray plain dir must not collect junk files: no cgroup.procs -> skip.
+    sysfs = _mk_sysfs(tmp_path / "sys", numa=["0-63", "64-127"])
+    root = tmp_path / "notacgroup"
+    root.mkdir()
+
+    ok, detail = bind_cpuset_node(4321, set(range(64, 128)), root, sysfs)
+
+    assert not ok
+    assert "not a cgroup" in detail
+    assert list(root.iterdir()) == []
+
+
+def test_bind_ccl_cpuset_root_round_robin_matches_parent_node_count(monkeypatch, tmp_path):
+    # Nodes per socket vary by host (1P = 2 nodes on Kunpeng 920, 4 on other
+    # layouts): the round-robin is sandbox_index % <nodes in the parent>, never
+    # a hardcoded 2.
+    sysfs = _mk_sysfs(tmp_path, numa=["0-63", "64-127", "128-191", "192-255"])
+    monkeypatch.setattr(ccl_mod, "_SYSFS_ROOT", sysfs)
+    monkeypatch.setattr(ccl_mod, "CCL_PID_RESOLVE_ATTEMPTS", 1)
+    RESOLVER._pid_map["sbx-3"] = 999
+    _fake_sched(monkeypatch, lambda pid: [999], default_mask=set(range(256)))
+    moved: list[tuple[int, set[int]]] = []
+    monkeypatch.setattr(
+        ccl_mod, "bind_cpuset_node", lambda pid, domain, root, sysfs: moved.append((pid, domain)) or (True, "rec")
+    )
+
+    def _root(name: str, cpus: str, mems: str):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "cpuset.cpus").write_text(cpus + "\n", encoding="utf-8")
+        (path / "cpuset.mems").write_text(mems + "\n", encoding="utf-8")
+        return path
+
+    # All 4 nodes allowed -> index 2 lands on node 2.
+    all_nodes = _root("cg4", "0-255", "0-3")
+    cfg = Config(ccl_bind=True, ccl_granularity="numa", ccl_cpuset_root=str(all_nodes))
+    assert bind_ccl_affinity("sbx-3", 2, cfg) is True
+    assert moved[-1] == (999, set(range(128, 192)))
+
+    # Parent capped to socket 0 -> only nodes 0-1 alternate; index 3 -> node 1.
+    socket0 = _root("cg2", "0-127", "0-1")
+    cfg = Config(ccl_bind=True, ccl_granularity="numa", ccl_cpuset_root=str(socket0))
+    assert bind_ccl_affinity("sbx-3", 3, cfg) is True
+    assert moved[-1] == (999, set(range(64, 128)))
+
+
+def test_bind_ccl_cpuset_root_forces_numa_domains(monkeypatch, tmp_path):
+    # Children are keyed by node, so sub-node domains (L3/CL) would share one
+    # child and rewrite each other's cpuset.cpus, silently re-confining earlier
+    # sandboxes. A cpuset root must override ccl_granularity to NUMA.
+    sysfs = _mk_sysfs(
+        tmp_path,
+        numa=["0-63", "64-127"],
+        l3=[f"{i * 16}-{i * 16 + 15}" for i in range(8)],
+    )
+    monkeypatch.setattr(ccl_mod, "_SYSFS_ROOT", sysfs)
+    monkeypatch.setattr(ccl_mod, "CCL_PID_RESOLVE_ATTEMPTS", 1)
+    RESOLVER._pid_map["sbx-4"] = 999
+    _fake_sched(monkeypatch, lambda pid: [999], default_mask=set(range(128)))
+    moved: list[set[int]] = []
+    monkeypatch.setattr(
+        ccl_mod, "bind_cpuset_node", lambda pid, domain, root, sysfs: moved.append(domain) or (True, "rec")
+    )
+    root = tmp_path / "cg"
+    root.mkdir()
+    (root / "cpuset.cpus").write_text("0-127\n", encoding="utf-8")
+
+    cfg = Config(ccl_bind=True, ccl_granularity="l3", ccl_cpuset_root=str(root))
+    assert bind_ccl_affinity("sbx-4", 1, cfg) is True
+    assert moved[-1] == set(range(64, 128))  # the whole node, not one CL
+
+
+def test_bind_ccl_cpuset_failure_falls_back_to_affinity(monkeypatch, tmp_path):
+    sysfs = _mk_sysfs(tmp_path, numa=["0-63", "64-127"])
+    monkeypatch.setattr(ccl_mod, "_SYSFS_ROOT", sysfs)
+    monkeypatch.setattr(ccl_mod, "CCL_PID_RESOLVE_ATTEMPTS", 1)
+    RESOLVER._pid_map["sbx-5"] = 999
+    masks = _fake_sched(monkeypatch, lambda pid: [999, 1000])
+    monkeypatch.setattr(ccl_mod, "bind_cpuset_node", lambda pid, domain, root, sysfs: (False, "not a cgroup"))
+    cfg = Config(ccl_bind=True, ccl_granularity="numa", ccl_cpuset_root=str(tmp_path / "missing"))
+
+    assert bind_ccl_affinity("sbx-5", 0, cfg) is True
+    assert masks == {999: set(range(64)), 1000: set(range(64))}
 
 
 def test_bind_ccl_setaffinity_failure_is_false(monkeypatch, tmp_path):
