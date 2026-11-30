@@ -34,11 +34,11 @@ The frozen legacy OpenStack **batch summary** (`batch_summary_*.xlsx`, produced 
 
 ## Part I — `bench_core` kernel metrics
 
-The kernel produces a single text report per run, written to the config's `report.output_dir` as `{filename_prefix}_{YYYYMMDD_HHMMSS}.txt`. `--create-only` mode emits a shorter creation-timing report and exits. The full workflow run emits the complete report (sections 1.1–1.5).
+The full workflow run writes a single text report to the config's `report.output_dir` as `{filename_prefix}_{YYYYMMDD_HHMMSS}.txt` (sections 1.1–1.5). `--create-only` mode logs a shorter creation-timing report to the logger and exits without writing a file (`bench.py`).
 
 ## 1.1 Creation timing report (`--create-only`)
 
-Emitted by `bench.py::_create_only_report()`. Three percentile sections + a status block.
+Emitted by `bench.py::_create_only_report()`. A status block plus up to three percentile sections; a section is omitted when its population is empty (`bench.py`).
 
 ### [Sandbox Status]
 
@@ -62,9 +62,9 @@ P50: {p50:.1f}s  P95: {p95:.1f}s  P99: {p99:.1f}s
 
 | Section | Field | Population |
 |---------|-------|------------|
-| `[Sandbox.create Performance]` | `creation_metrics.create_elapsed` | All non-failed/non-pending/non-creating instances. Described as *"create API call time, excluding ready check"*. |
-| `[Ready Check Wait Performance]` | `creation_metrics.ready_check_elapsed` | `READY` instances only. |
-| `[Total Startup Performance]` | `creation_metrics.total_elapsed` | `READY` instances only. *"sandbox.create + ready check"*. |
+| `[Sandbox.create Performance]` | `creation_metrics.create_elapsed` | Instances with `create_elapsed > 0` and status not `FAILED`/`PENDING`/`CREATING` (`READY_FAILED`/`OFFLINE`/`KILLED` with a positive create time are included). Same filter in the full report (`stats_collector.py`). |
+| `[Ready Check Wait Performance]` | `creation_metrics.ready_check_elapsed` | `READY` instances with `ready_check_elapsed > 0`. |
+| `[Total Startup Performance]` | `creation_metrics.total_elapsed` | `READY` instances with `total_elapsed > 0`. *"sandbox.create + ready check"*. |
 
 The full benchmark report (non-create-only) renames the ready-check section per workflow — see [1.5](#15-final-benchmark-report-structure).
 
@@ -87,11 +87,12 @@ The full benchmark report (non-create-only) renames the ready-check section per 
 
 | Attribute | Type | Notes |
 |-----------|------|-------|
-| `workflow_type` | `str` | `"browser"` / `"coding"` / `"document"` |
-| `browser_metrics` / `coding_metrics` / `document_metrics` | `*Metrics` | The `.task_metrics` property returns the one matching `workflow_type` |
+| `workflow_type` | `str` | `"browser"` / `"coding"` / `"document"` / `"replay"` |
+| `browser_metrics` / `coding_metrics` / `document_metrics` / `replay_metrics` | `*Metrics` | The `.task_metrics` property returns the one matching `workflow_type` (raises `ValueError` otherwise) |
 | `stopped_by_cleanup` | `bool` | Distinguishes clean teardown from runtime offline |
 | `consecutive_failures` | `int` | |
 | `last_task_time` | `float` | |
+| `lifecycle_paused` | `bool` | One-time initial pause done (lifecycle mode); persists across rounds |
 | `tab_ids` | `list[str]` | |
 
 ### `Snapshot` (`schemas.py`) — one sample from `stats_collector`
@@ -100,15 +101,16 @@ The full benchmark report (non-create-only) renames the ready-check section per 
 |-------|------|-------|
 | `timestamp` / `elapsed` | `float` | Wall-clock + seconds since benchmark start |
 | `total_sandboxes` / `active_sandboxes` / `offline_sandboxes` | `int` | |
-| `creation_stats` | `dict` | `{"create": {...}, "ready_check": {...}, "total": {...}}`; each sub-dict has `min`/`max`/`avg`/`p50`/`p95`/`p99`. Internal — not printed verbatim. |
-| `browser_total` / `browser_success` / `browser_avg_latency` / `browser_p99_latency` | `int`/`float` | |
-| `coding_total` / `coding_success` / `coding_verify_success` / `coding_compile_only` / `coding_avg_latency` / `coding_p99_latency` | `int`/`float` | `coding_verify_success` = pairs whose real-assertion verify script passed; `coding_compile_only` = compiled+ran with no assertion |
-| `document_total` / `document_success` / `document_avg_latency` / `document_p99_latency` | `int`/`float` | |
+| `creation_stats` | `dict` | `{"create": {...}, "ready_check": {...}, "total": {...}}`; each sub-dict has `min`/`max`/`avg`/`p50`/`p90`/`p95`/`p99`. Internal — not printed verbatim. Live snapshots use only `READY` sandboxes with positive elapsed for all three sub-dicts (`stats_collector.py`), unlike the report's create filter. |
+| `task_total` / `task_success` | `int` | Cumulative task count / successes across all sandboxes (all workflows) |
+| `recent_avg_latency` / `recent_p99_latency` | `float` | Mean / P99 of the last 10 latencies per sandbox |
 | `round_total` / `round_success` | `int` | Round-robin mode |
+
+Per-workflow detail (browser ports, coding verify/compile-only, replay trajectory progress) is **not** snapshotted; it is rendered live from `sandbox_states` by the workflow's `ReportFormatters.format_snapshot_line` (`stats_collector.py`).
 
 ## 1.3 Workflow task metrics
 
-Every workflow's metrics object extends `TaskMetricsBase`, providing: `total_tasks`, `success_count`, `failed_count`, `timeout_count`, `latencies`, `last_error`, `avg_latency`, `p99_latency`. The report prints a `[<Workflow> Task Statistics]` block + a `[Step-Level Timing (... Mode)]` table per workflow.
+Every workflow's metrics object extends `TaskMetricsBase`, providing: `total_tasks`, `success_count`, `failed_count`, `timeout_count`, `latencies`, `last_error`, `avg_latency`, `p99_latency`. `Avg Latency` / `P99 Latency` are computed from `latencies`, which `add()` appends **only for successful, non-timeout tasks** (`schemas.py`); failed/timeout tasks are excluded, and both lines are omitted when no successful latency exists. The report prints a `[<Workflow> Task Statistics]` block + a `[Step-Level Timing (... Mode)]` table per workflow (the table is omitted when no step timings were recorded).
 
 ### Browser (`[Browser Task Statistics]`)
 
@@ -123,7 +125,7 @@ Every workflow's metrics object extends `TaskMetricsBase`, providing: `total_tas
 
 **Step order** (`[Step-Level Timing (Tab-Switch Mode)]`): `open_tab` → `page_load` → `snapshot` → `click` → `screenshot`. Columns: `Step`, `Count`, `Avg(ms)`, `P50(ms)`, `P95(ms)`, `P99(ms)`, `Tail`.
 
-> **Note (fixed mode only):** `BrowserTaskRunner._run_single_task` adds a flat `+10 s` to elapsed time to simulate LLM response latency. The round-robin `TabOperationRunner` does **not** add this offset. Browser latency in fixed mode is therefore ~10 s higher per task than in round-robin mode.
+> **Note (fixed mode only):** `BrowserTaskRunner._run_single_task` adds a flat `+10 s` to elapsed time to simulate LLM response latency. The round-robin `TabOperationRunner` does **not** add this offset. Browser latency in fixed mode is therefore ~10 s higher per task than in round-robin mode. Fixed-mode `BrowserTaskRunner` also records no `step_times` (`browser.py`), so `[Step-Level Timing (Tab-Switch Mode)]` only appears for round-robin (`TabOperationRunner`) runs.
 
 ### Coding (`[Coding Task Statistics]`)
 
@@ -135,13 +137,13 @@ Same base labels as browser, plus:
 
 **Step order** (`[Step-Level Timing (Coding Mode)]`): `find` → `read` → `edit` → `verify` → `diff`.
 
-> **Note:** For the Go language, a `verify_clean` step (`go clean -cache`) is timed into `step_times` but is **not** part of `CODING_STEP_ORDER`, so it appears in raw per-step data and round-robin per-round logs, but is excluded from the step-level timing table.
+> **Note:** For the Go language, a `verify_clean` step (`go clean -cache`) is timed into `step_times` (`coding.py`), but is **not** part of `CODING_STEP_ORDER`. It appears only in raw per-step data (`get_step_stats` / `get_step_times_copy`) and is excluded from both the step-level timing table (`coding.py`) and the round-robin per-round log line (`round_robin.py`), which both iterate `get_step_order`.
 
 ### Document (`[Document Task Statistics]`)
 
-Same base labels as browser, plus a `Case Kind:` row (`config.document_case_kind`).
+Same base labels as browser, plus a `Case Kind:` row (`config.workflow_config.document_case_kind`, `document.py`).
 
-**Step order** is phase-driven, one row per phase:
+**Step order** is phase-driven, one row per phase that recorded at least one sample; phases without samples are silently skipped (`document.py`). The document table also omits the `Tail Ratio` legend lines that browser and coding print.
 
 - **XLSX**: `XLSX-P01-inspect_prepare`, `XLSX-P02-build`, `XLSX-P03-process_publish`, `XLSX-P04-verify_deliver`
 - **PDF**: `PDF-P01-inspect_prepare`, `PDF-P02-build`, `PDF-P03-process_publish`, `PDF-P04-verify_deliver`
@@ -150,15 +152,17 @@ The step-level table title is `[Step-Level Timing (Document {XLSX|PDF} Mode)]`.
 
 ### Tail-ratio column
 
-The `Tail` column in every step-level table is `P99/P50`, classified as:
+The `Tail` column in every step-level table is `P99/P50`, classified as (`utils.py`):
 
 | Ratio | Severity |
 |-------|----------|
 | `< 1.2x` | minimal |
-| `1.2x – 1.5x` | moderate |
-| `> 1.5x` | significant |
+| `1.2x ≤ r < 1.5x` | moderate |
+| `r ≥ 1.5x` | significant |
 
-> **Note:** `last_error` on each metrics object holds only the *most recent* error per sandbox (overwritten on each failure), so the error classification reflects the last error, not a full history.
+> `calc_tail_ratio` returns `1.0x` (minimal) when fewer than 5 samples are present or P50 ≤ 0 (`utils.py`). Related: `calc_p99` returns the maximum when fewer than 100 samples (`utils.py`), and `calc_percentiles` uses nearest-rank `int(n*p/100)` (`utils.py`).
+
+> **Note:** `last_error` holds only the *most recent* failure per sandbox, so the classification reflects the last error, not a full history. The document runner additionally clears it to `''` after every successful task (`document.py`), so a document sandbox that failed and then succeeded is omitted from the error section even though `failed_count > 0` (`stats_collector.py`). In `[Error Type Classification]`, `Count` is the sum of each listed sandbox's `failed_count`, attributed to that sandbox's single last-error category (`report_helpers.py`).
 
 ## 1.4 Round-robin comparison
 
@@ -168,27 +172,30 @@ The `Tail` column in every step-level table is `P99/P50`, classified as:
 [Round {round_id}] Completed: {runner_count} sandboxes, avg: {step_name}={avg_ms:.0f}ms, ...
 ```
 
-The final report adds a `[Round Comparison]` table (round-robin mode only):
+If no step data was recorded, the line is `[Round {id}] Completed: {n} sandboxes` with no `avg:` clause (`round_robin.py`); if step data exists but none matches the workflow's step order, it prints `avg: no timing data`.
+
+The final report adds a `[Round Comparison]` table only when round-robin mode produced **at least two non-empty rounds**; single-round runs (the common one-pass replay case) suppress it (`stats_collector.py`).
 
 | `Round` | `Tasks` | `Success%` | `Avg(s)` | `P50(s)` | `P95(s)` | `P99(s)` | `Tail` |
 
-Footer: `Summary: {total_tasks} tasks across {active_rounds} rounds`. The `Tail` column uses the same severity bands as step-level tables.
+The section opens with `Summary: {total_tasks} tasks across {active_rounds} rounds` directly under the `[Round Comparison]` title, before the table (`stats_collector.py`). The `Tail` column uses the same severity bands as step-level tables.
 
 ## 1.5 Final benchmark report structure
 
 Assembled by `stats_collector.generate_report()` in this order:
 
 1. **`[Test Configuration]`** — `Backend:`, `Total Sandboxes:`, `Workflow:`/`Document Case:` (document only), `Mode:` (`Detect existing sandboxes` / `Create-only (Phase 0)` / `Full workflow`), `Create Batch:`/`Create Interval:` (or `Full concurrent creation`), `Task Batch:`/`Task Interval:` (or `Full concurrent start`), `Test Duration:`.
-2. **`[Sandbox Status]`** — `Created (API):`, `Command Ready:` (coding/document) or `Ports Ready:` (browser), `Create Failed:`, `Ready Check Failed:`/`Port Check Failed:`, `Offline (runtime):`, plus conditional failed/offline ID lists.
-3. **`[Sandbox.create Performance]`** — percentile block; *"create API call time, excluding ready check"* (coding/document) or *"…excluding port wait"* (browser).
-4. **Ready-check percentile block** — title varies: `[Ready Check Wait Performance]` (coding, *"Waiting for 'uname -a' command response"*) / `[Document Asset Check Performance]` (document, *"Running document-bench-validate inside the sandbox"*) / `[Port Check Wait Performance]` (browser, *"Waiting for 18789 openclaw-gateway + 11436 llama-server ports"*).
-5. **`[Total Startup Performance]`** — *"sandbox.create + ready check"* (coding/document) or *"sandbox.create + port wait"* (browser).
+2. **`[Sandbox Status]`** — `Created (API):`, `Command Ready:` (coding/document) or `Ports Ready:` (browser), `Create Failed:`, `Ready Check Failed:`/`Port Check Failed:`, `Offline (runtime):`, plus, when non-empty, `Create Failed IDs:`, `Ready Failed IDs:` (coding/document) / `Port Failed IDs:` (browser), and `Offline IDs:` (first 10 indices each; `stats_collector.py`).
+3. **`[Sandbox.create Performance]`** — one metric per line (`Min/Max/Avg/P50/P90/P95/P99`, `%.1f`s; `stats_collector.py`); omitted when empty. Population: `create_elapsed > 0` and status not `FAILED`/`PENDING`/`CREATING`.
+4. **Ready-check percentile block** — same one-metric-per-line format with P90, omitted when empty. Title varies: `[Ready Check Wait Performance]` (coding, *"Waiting for 'uname -a' command response"*) / `[Document Asset Check Performance]` (document, *"Running document-bench-validate inside the sandbox"*) / `[Port Check Wait Performance]` (browser, *"Waiting for 18789 openclaw-gateway + 11436 llama-server ports"*). Population: `READY` instances with positive elapsed.
+5. **`[Total Startup Performance]`** — same format; *"sandbox.create + ready check"* (coding/document) or *"sandbox.create + port wait"* (browser). Population: `READY` instances with positive elapsed.
 6. **Workflow task stats** — `[<Workflow> Task Statistics]` + `[Step-Level Timing (... Mode)]` (see [1.3](#13-workflow-task-metrics)).
-7. **`[Failed Sandbox Error Details]`** + **`[Error Type Classification]`** — only when task failures exist. Top-10 sandboxes by failure count + a classification table (`Error Type` | `Count` | `Sandboxes`). Per-workflow error display order:
+7. **`[Failed Sandbox Error Details]`** + **`[Error Type Classification]`** — only when a sandbox has `failed_count > 0` **and** a non-empty `last_error` (`stats_collector.py`). Top-10 sandboxes by failure count (messages truncated to 150 chars) + a classification table (`Error Type` | `Count` | `Sandboxes`). `Sandboxes` lists the first 5 indices per type (`...` when more). Per-workflow error display order:
    - Browser: `Open tab failed`, `Page load failed`, `Snapshot failed`, `Click failed`, `Screenshot failed`, `Chrome start failed`, `D-Bus connection error`, `Gateway connection error`, `Sandbox unreachable`, `Timeout`, `Other`
    - Coding: `Checkout failed`, `Edit failed`, `Verify failed`, `OOM`, `Sandbox unreachable`, `Timeout`, `Other`
    - Document: `Read failed`, `Write failed`, `Verifier failed`, `Timeout`, `Other`
    - Error types not in the workflow's display list fold into `Other` rather than being dropped.
+   - Coding `Checkout failed` is effectively unreachable in the table: the classifier maps `git checkout` to `Find failed` (`report_helpers.py`), and `Find failed` is not in `CODING_ERROR_DISPLAY`, so checkout failures fold into `Other`.
 8. **`[Round Comparison]`** — round-robin mode only (see [1.4](#14-round-robin-comparison)).
 
 ---
@@ -211,12 +218,12 @@ Sheets are **conditional**: a sheet is written only when its source history (or,
 |--------|------|-----------|
 | `Test Date` | | |
 | `Duration` | | |
-| `Sampling Interval` | seconds | |
+| `Sampling Interval` | seconds | value is always `N/A` — the interval is not recorded in `monitor.data` (`resource_report.py`) |
 | `NUMA Nodes` | | |
-| `Host Avg CPU` | % | only if `host_cpu_history` non-empty |
-| `Host Peak CPU` | % | only if `host_cpu_history` non-empty |
-| `Host Avg Memory` | MB | only if `host_cpu_history` non-empty |
-| `Host Peak Memory` | MB | only if `host_cpu_history` non-empty |
+| `Host Avg CPU` | % | when host CPU data exists (raw `host_cpu_raw.csv` preferred, psutil fallback) **and** `host_mem_history` is non-empty |
+| `Host Peak CPU` | % | same as above |
+| `Host Avg Memory` | MB | same as above |
+| `Host Peak Memory` | MB | same as above |
 | `Hugepage Total` | MB | |
 | `Hugepage Avg Used` | MB | |
 | `Hugepage Peak Used` | MB | |
@@ -239,6 +246,7 @@ Sheets are **conditional**: a sheet is written only when its source history (or,
 | `VM Avg CPU` | % | |
 | `VM Peak Total CPU` | % | |
 | `Total Avg Memory` | MB | |
+| `VM Peak Total Memory` | MB | |
 | `Disk Write Peak` | MB/s | |
 | `Dirty Avg` | MB | |
 | `Dirty Peak` | MB | |
@@ -260,18 +268,18 @@ Consolidates what were previously three separate sheets; there is **no** `NUMA_C
 | `Avg Used (MB)` | `numa_memory_history` used mean |
 | `Peak Used (MB)` | `numa_memory_history` used max |
 | `Avg Usage (%)` | `numa_memory_history` usage mean |
-| `HP Avg Total (MB)` | `hugepage_per_numa` total_mb mean |
-| `HP Avg Used (MB)` | `hugepage_per_numa` used_mb mean |
-| `HP Avg Usage (%)` | `hugepage_per_numa` usage_pct mean |
+| `HP Avg Total (MB)` | `hugepage_per_numa_history` total_mb mean |
+| `HP Avg Used (MB)` | `hugepage_per_numa_history` used_mb mean |
+| `HP Avg Usage (%)` | `hugepage_per_numa_history` usage_pct mean |
 
 ### `VM_Stats` — one row per detected VM
 
-`VM Name` | `PID` | `Samples` | `Avg CPU (%)` | `Max CPU (%)` | `Avg Memory (MB)` | `Max Memory (MB)` | `Min Memory (MB)` | `Last Memory (MB)` | `Avg PSS (MB)` | `Max PSS (MB)` | `Avg RSS (MB)` | `Max RSS (MB)` | `Avg Hugepage (MB)`
+`VM Name` | `PID` | `Samples` | `Avg CPU (%)` | `Max CPU (%)` | `Avg Memory (MB)` | `Max Memory (MB)` | `Min Memory (MB)` | `Last Memory (MB)` | `Avg PSS (MB)` | `Max PSS (MB)` | `Avg RSS (MB)` | `Max RSS (MB)` | `Avg Hugepage (MB)` | `Max Hugepage (MB)` | `Avg Private (MB)` | `Max Private (MB)` | `Avg Heap (MB)` | `Max Heap (MB)`
 
 > `PSS (MB)` comes from `/proc/<pid>/smaps_rollup` — it splits shared pages across sharers, so the fleet aggregate is the true marginal memory cost (template pages shared by all VMs counted ~once), unlike `Memory (MB)` (numa_maps `Total`) which double-counts shared. `Avg RSS (MB)` / `Max RSS (MB)` ride the same smaps_rollup open (`Rss:` line, one page-table walk) or fall back to `/proc/<pid>/status` VmRSS under `--no-pss`. Both gauge groups are gated by their collector (`--no-pss` / `--no-rss`).
 >
 > Per-sample per-VM rows are **not** a sheet: they live in `raw_data/vm_cpu_raw.csv`
-> (`timestamp`, `vm_name`, `pid`, `utime`, `stime`, `pss_mb`, `rss_mb`, `memory_mb`) — a
+> (`timestamp`, `pid`, `vm_name`, `utime`, `stime`, `pss_mb`, `rss_mb`, `memory_mb`) — a
 > 2 h × 384 VM run is ~1.4 M rows, past Excel's row cap.
 
 ## 2.2 Self-collected timeline sheets — now in `host_resources.xlsx`
@@ -287,7 +295,7 @@ to build, and rerunnable after the run with `vm-monitor raw-report <log_dir>`.
 | Swap used/free/cached, swap in/out, swap-cache ratio | `Host resources` sheet (+ `Swap usage` / `Swap cache` charts) |
 | Page-cache pressure (scan / reclaim / refault / direct reclaim / alloc stalls) | `Host resources` sheet + `Page-cache pressure` / `Alloc stalls` charts |
 | Fleet VM CPU cores, VM memory, FC PSS + RSS | `Host resources` sheet (`vm_cores`, `vm_mem_gb`, `fc_pss_gb`, `fc_rss_gb`) |
-| Per-VM CPU cores + PSS + RSS | `Per-VM` sheet (top-K by mean CPU + `other`; PSS/RSS blocks gated by their collectors) |
+| Per-VM CPU cores + PSS + RSS | `Per-VM` sheet (top-8 by mean CPU + `other`; PSS/RSS blocks gated by their collectors) |
 | Per-NUMA CPU% + memory | `NUMA` sheet (one block of columns per node) |
 | Per-device disk throughput / util / await / queue / IOPS | `Disk IO` sheet |
 | Named host-process CPU + PSS | `HostProc` sheet (only with `--host-proc`) |
@@ -298,7 +306,9 @@ to build, and rerunnable after the run with `vm-monitor raw-report <log_dir>`.
 `host_resources.xlsx` sheets are capacity-guarded: a sheet beyond Excel's
 1,048,576 rows / 16,384 columns is skipped with a WARNING (the raw CSV keeps
 the full data), and charts are skipped past 500,000 data points while the full
-table is still written.
+table is still written. A chart is also dropped when its source column has no
+finite data or when its series set duplicates an earlier chart's set
+(`workbook.py`).
 
 ## 2.3 External hardware profiler sheets (`--enable-capture`)
 
@@ -306,7 +316,7 @@ These sheets are written only when the corresponding tool log exists in `--log-d
 
 ### `DevKit_TopDown` — columns `Metric` | `Value` | `Report Count`
 
-CPU pipeline top-down analysis (13 rows):
+CPU pipeline top-down analysis (33 rows: 13 average/IPC rows, then 20 Max/Min rows for cycles, instructions, and each top-down metric):
 
 | Metric string | Meaning |
 |---------------|---------|
@@ -322,7 +332,7 @@ CPU pipeline top-down analysis (13 rows):
 | `Latency Bound (%)` | Memory-latency bound |
 | `Bandwidth Bound (%)` | Memory-bandwidth bound |
 
-A companion `TopDown_Timeline` sheet carries per-sample columns verbatim from the parsed `devkit_top_down` timeline dict (dynamic).
+Rows 14–33 repeat each metric as `… Max` / `… Min` (`Cycles`, `Instructions`, `Bad Speculation`, `Frontend Bound`, `Retiring`, `Backend Bound`, `L3 Bound`, `Mem Bound`, `Latency Bound`, `Bandwidth Bound`). No companion timeline sheet is written; the parser's timeline dict is unused (`resource_report.py`).
 
 ### `DevKit_Memory` — columns `Metric` | `Value` | `Report Count`
 
@@ -333,7 +343,7 @@ A companion `TopDown_Timeline` sheet carries per-sample columns verbatim from th
 | `DDR Write (MB/s)` / `DDR Read (MB/s)` | System DDR bandwidth |
 | `NUMA{N} L3 Hit Rate (%)` | Per-node L3 read hit rate (dynamic, one per NUMA node found) |
 
-A companion `Memory_Timeline` sheet carries per-sample DDR bandwidth columns (dynamic).
+No companion timeline sheet is written (`resource_report.py`).
 
 ### `NUMA_Bandwidth` — columns `NUMA Node` | `Read (MB/s)` | `Write (MB/s)`
 
@@ -401,24 +411,26 @@ SMAP (Secure Memory Access Protection) migration bandwidth:
 | CPU Top-down Analysis | Pie | `DevKit_TopDown` |
 | Memory Bound Breakdown | Bar | `DevKit_TopDown` |
 | Cache Miss Rate Comparison | Bar | `DevKit_Memory` |
-| VM Memory Composition | Bar | `VM_Stats` |
+| Per-VM Memory Composition (Avg) | Bar | `VM_Stats` |
 
 Every timeline chart (host CPU/memory/swap/pressure, per-VM, NUMA, disk,
 host-proc) lives in `host_resources.xlsx`, written natively with xlsxwriter.
+Charts are skipped with `--no-charts`; all sheets are still written (`cli.py`).
 
 ## 2.5 SVG reports
 
-Written by `svg_exporter.export_svg_reports` (skip with `--no-svg`) into a `svg/` subdir of the vm_monitor log dir, so they sit alongside CSVs/xlsx without cluttering the top level. Dark theme (`#07101f` canvas, `#101827` panels); palette `#60a5fa #f59e0b #fb7185 #4ade80 #c084fc #22c55e #f97316 #38bdf8`. Each file is written only when its source history is non-empty.
+Written by `vm_monitor.export.svg.export_svg_reports` (skip with `--no-svg`) into a `svg/` subdir of the vm_monitor log dir, so they sit alongside CSVs/xlsx without cluttering the top level. Dark theme (`#07101f` canvas, `#101827` panels); palette `#60a5fa #f59e0b #fb7185 #4ade80 #c084fc #22c55e #f97316 #38bdf8`. Each file is written only when its source history is non-empty.
 
 | Filename | Document title | Panels (title → series) | Width |
 |----------|-----------------|--------------------------|-------|
 | `disk_io.svg` | Disk I/O Time Curves | Disk Read Throughput (MiB/s; per-dev `{d} Read`) · Disk Write Throughput (MiB/s; per-dev `{d} Write`) · Disk Busy Utilization (%; per-dev `{d}`, dashed 100% threshold) · ublk Devices (count) | 1440 |
-| `disk_latency.svg` | Disk Latency Time Curves | Disk Queue Depth (per-dev `{d} Queue`) · Disk Avg Latency (await, ms; per-dev `{d} R-await` + `{d} W-await`) | 1200 |
+| `disk_latency.svg` | Disk Latency Time Curves | Disk Queue Depth (per-dev `{d} Queue`) · Disk Avg Latency (await, ms; per-dev `{d} R-await` + `{d} W-await`) | 1440 |
 | `host_resources.svg` | Host Resource Time Curves | Host CPU Usage (`CPU`, `IOWait`) · Host Memory Used (GiB; `Used`) · Host Dirty Pages (auto MiB/GiB/TiB; `Dirty`, dashed dirty-limit) · Writeback / Cached / Buffers (auto unit) | 1440 |
-| `host_pressure.svg` | Host Pressure Time Curves | Page-Cache Pressure (MiB/s; `Scan`/`Reclaim`/`Refault`) · Anonymous / File Cache (auto MiB/GiB; `Anon`/`File Cache`/`SReclaimable`) · Runnable / Blocked Procs (count; `Running`/`Blocked`) | 1440 |
-| `swap.svg` | Swap Activity Time Curves | Swap Used (auto MiB/GiB; `Used`) · Swap In/Out Rate (MiB/s; `In`/`Out`) · Swap Cache (auto MiB/GiB; `Cached`) · Swap Used cumulative view (auto; `Used`) | 1440 |
+| `host_pressure.svg` | Host Pressure Time Curves | Page-Cache Pressure (MiB/s; `Scan`/`Reclaim`/`Refault`) · Anonymous / File Cache (auto MiB/GiB; `Anon`/`File Cache`/`SReclaimable`) · Runnable / Blocked Procs (count; `Running`/`Blocked`) · Reclaim Stalls (/s; `Alloc stalls`) | 1440 |
+| `swap.svg` | Swap Activity Time Curves | Swap Used (auto MiB/GiB; `Used`) · Swap In/Out Rate (MiB/s; `In`/`Out`) · Swap Cache (auto MiB/GiB; `Cached`) · Swap Used (cumulative view) (auto; `Used`) | 1440 |
 | `numa.svg` | NUMA Time Curves | NUMA Memory Used (GiB; per-node `Node {n}`) · NUMA CPU Usage (%; per-node `Node {n}`) | 1440 |
-| `vm_total.svg` | VM Total Memory Time Curves | VM Total Memory (GiB; `Total`) · VM Count (count; `VMs`) | 1200 |
+| `vm_total.svg` | VM Total Memory Time Curves | VM Total Memory (GiB; `Total`) · VM Count (count; `VMs`) | 1440 |
+| `cpu.svg` | Host CPU Time Curve | Host CPU Utilization (%; `CPU`, `IOWait`) | 1200 |
 
 - `disk_latency.svg` is written only when at least one disk snapshot carries `avg_queue_depth`.
 - `host_pressure.svg` is written only when `host_pressure_history` is non-empty.
@@ -434,10 +446,12 @@ What each sample dict contains (drives the sheet columns above):
 | `numa_memory_history` | `ts`, `nodes` → per-node: `node`, `total_mb`, `free_mb`, `available_mb`, `swap_cached_mb`, `active_mb`, `inactive_mb`, `anon_pages_mb`, `file_pages_mb`, `used_mb`, `usage_pct` (+ back-compat aliases `total`/`used`/`free`/`usage`) |
 | `swap_history` | `ts`, `capacity` {`total_mb`, `free_mb`, `used_mb`, `usage_pct`}, `cache` {`cached_mb`, `cached_ratio_pct`}, `activity` {`pswpin_delta`, `pswpout_delta`, `swap_in_rate`, `swap_out_rate`, `pswpin_cumulative`, `pswpout_cumulative`} |
 | `host_cpu_history` | plain list of floats (no dict, no `ts`) |
-| `host_mem_history` | `used_mb`, `total_mb`, `usage` |
+| `host_mem_history` | `ts`, `used_mb`, `total_mb`, `usage` |
 | `host_mem_detail_history` | `ts`, `cached_mb`, `buffers_mb`, `dirty_mb`, `writeback_mb` |
 | `ublk_history` | `ts`, `ublk_devices` |
-| `host_pressure_history` | `ts`, `page_scan_mib_s`, `page_reclaim_mib_s`, `file_refault_mib_s`, `anon_pages_mb`, `file_cache_mb`, `sreclaimable_mb`, `iowait_pct`, `procs_running`, `procs_blocked` |
+| `host_pressure_history` | `ts`, `page_scan_mib_s`, `page_reclaim_mib_s`, `file_refault_mib_s`, `anon_pages_mb`, `file_cache_mb`, `sreclaimable_mb`, `iowait_pct`, `procs_running`, `procs_blocked`, `direct_reclaim_mib_s`, `allocstall_per_s` |
+| `ublk_daemon_history` | `ts`, `cores` (per-daemon CPU cores; raw `ublk_cpu_raw.csv`) |
+| `hostproc_history` | `ts`, `name`, `cores`, `pss_mb` (raw `hostproc_cpu_raw.csv`) |
 | `vm_total_memory_history` | `ts`, `total_mb`, `vm_count`, `per_numa` (dict), `swapcache_mb`, `swapcache_per_numa` (dict) |
 | `hugepage_per_numa_history` | `ts`, `nodes` → {node_id: {`total_mb`, `free_mb`, `used_mb`, `usage_pct`}} |
 | `hugepage_used_history` | plain list of floats |
@@ -447,8 +461,10 @@ What each sample dict contains (drives the sheet columns above):
 
 `vm_monitor` derives its self-collected metrics from a small set of Linux
 pseudo-files. Every metric below is computed inside `VMMonitorBase.collect_sample()`
-(or a helper it calls) — no external process is spawned. All formulas are
-verified against `vm_monitor/base.py`; the symbols used:
+(or a helper it calls). The only external process is the `numastat -p <pid>`
+fallback used when `/proc/<pid>/numa_maps` is unreadable
+(`get_vm_memory_from_numastat`). All formulas are verified against
+`vm_monitor/base.py`; the symbols used:
 
 - `_SECTOR_SIZE_BYTES = 512` — kernel block-layer stat sector size (always 512 B, regardless of device block size).
 - `_BYTES_PER_MIB = 2**20` (1,048,576) — note this is **MiB**, not decimal MB.
@@ -470,14 +486,18 @@ verified against `vm_monitor/base.py`; the symbols used:
 | `/dev/ublkb*` (glob) | device count | `collect_ublk_count` |
 | psutil | `cpu_percent`, `virtual_memory`, `swap_memory` | `collect_host_stats`, `collect_swap_stats` |
 
-> `collect_swap_stats` and `collect_host_mem_detail` each call `_read_meminfo()`
-> independently — three reads of `/proc/meminfo` per sample. Each is `<1 ms` on a
-> local disk; the cost is negligible versus the sampling interval.
+> `collect_sample` reads `/proc/meminfo`, `/proc/vmstat`, and `/proc/stat`
+> **once per cycle** and shares the parsed dicts with `collect_swap_stats`,
+> `collect_host_mem_detail`, `collect_host_pressure`, and the always-on raw
+> dumper (`base.py`). Each helper reads the file itself only when
+> invoked standalone with `meminfo`/`vmstat`/`stat` = `None`.
 
 ### Disk I/O (`_compute_disk_io_rates`)
 
-Per-device rates from two `/sys/block/<dev>/stat` snapshots; `Δ` = current −
-previous (first sample has no baseline → zero rates).
+Per-device rates from two `/sys/block/<dev>/stat` snapshots; `Δ = max(0, current −
+previous)` (clamped, so a backwards counter yields 0). The first sample, and a
+device unseen in the previous snapshot, yield zero rates with the current
+`inflight` (`base.py`).
 
 | Metric | Formula |
 |--------|---------|
@@ -507,6 +527,10 @@ Capacity/cache come from psutil (`swap_memory`) + `/proc/meminfo`; activity from
 
 `pswpin`/`pswpout` are page counts; the page-size factor converts pages → MiB
 so the rate matches its "MiB/s" label.
+
+> The raw-CSV consumer (`metrics.py`) hardcodes 4096 bytes/page instead
+> of `_PAGE_SIZE`; on 64 KiB-page hosts the exported swap rates are 16× too
+> high (live collector is correct).
 
 ### Host memory detail (`collect_host_mem_detail`)
 
@@ -617,17 +641,18 @@ jiffies are the authoritative source.
 > (tracks the first); a never-found spec logs a one-time WARNING after
 > `_HOSTPROC_MISS_THRESHOLD` consecutive misses.
 
-> A multi-vCPU row can exceed 100% (each core = 100%; a 384-core host saturates at 38400%). `_CLK_TCK = os.sysconf("SC_CLK_TCK")` (typically 100).
+> A multi-vCPU row can exceed 100% (each core = 100%; a 384-core host saturates at 38400%). `_CLK_TCK = os.sysconf("SC_CLK_TCK")` (typically 100). The live per-VM `cpu_percent` is additionally clamped to `[0, 10000]` (`_cpu_percent_from_jiffies`); only raw jiffies and the raw-CSV consumer's derived cores are uncapped.
 
 ### Control-plane sandbox states (`api_state_raw.csv`)
 
 Gauges, not counters — no delta, no guard. bench-core's `ApiStateSampler`
 (`src/bench_core/observability/api_state.py`) polls
-`provider.list_sandbox_states()` once per `monitor.interval` inside the stress
-bracket and appends one row: `timestamp`, `sandboxes_running`,
+`provider.list_sandbox_states()` once per `monitor.interval` (floored at 0.5 s)
+inside the stress bracket and appends one row: `timestamp`, `sandboxes_running`,
 `sandboxes_paused`, `sandboxes_other`, `sandboxes_total`. States are the
 provider's own (e2b/aenv: `Sandbox.list()` over running+paused; cubesandbox:
-`Sandbox.list()` dicts), normalized to lowercase last-dot segments.
+`Sandbox.list()` dicts; sandboxsched: its manager's `list_states()`),
+normalized to lowercase last-dot segments.
 
 Why it exists next to `concurrent_vms`: `concurrent_vms` counts live VMM
 **processes**, so a paused sandbox (no process) or one still booting is
@@ -659,12 +684,13 @@ Per node, from `/sys/devices/system/node/node{N}/meminfo` (kB → /1024 → MB):
 | `Usage (%)` | `Used / Total × 100` (0 when `Total = 0`) |
 
 `SwapCached` / `Active` / `Inactive` / `AnonPages` / `FilePages` are passed
-through verbatim; only the seven sheet columns in [2.2](#numa_memory_timeline--focus-nodes-only)
-are exported, the rest stay in history.
+through verbatim; `Active`/`Inactive` also land in `numa_mem_raw.csv`
+(`active_mb` / `inactive_mb`), but only the NUMA sheet columns (2.7) are charted.
 
 ### NUMA CPU (`collect_numa_cpu`)
 
-For each focus node, the logical CPU list is read from
+For each `--numa` target node (`target_numa_nodes`, which excludes the
+auto-added remote-borrow node), the logical CPU list is read from
 `/sys/devices/system/node/node{N}/cpulist`; `psutil.cpu_percent(percpu=True)`
 gives the per-CPU %, and the node value is the **arithmetic mean** of the
 per-CPU values for the cores on that node (`sum / valid_count`, where
@@ -727,24 +753,24 @@ regeneratable after any interruption.
 >（`dt≤0` / `NaN`）或采样缺失（`dt > MAX_INTERVAL_S=10s`）→ 该行同样置 `NaN`，不再 crash
 > 整张表（这是修复 `could not convert string to float: '2026-10-10 15:20:02'` 回归的关键守卫）。
 
-#### Sheet 1：Host resources（宿主机总览，最多 34 列）
+#### Sheet 1：Host resources（宿主机总览，最多 35 列）
 
 列按其在表中出现的顺序，依所属折线图分组列出。主机内存构成、swap 水位、页缓存压力、
 进程队列都在这一张表内，右侧竖排折线图，自上而下按主题分块（图名顺序 = 阅读顺序）：
 
 1. **内存构成** —— `Host memory` → `Buffers / dirty / writeback` → `Anon vs file cache` →
-   `FC memory (total PSS)` → `VM memory vs FC PSS`
-2. **swap 水位** —— `Swap usage`（Gauge，GB）→ `Swap cache`（MB）
-3. **内存压力** —— `Page-cache pressure` → `Alloc stalls` → `Swap in/out`
-4. **CPU / 机群** —— `Host CPU` → `CPU cores (ublk + VM)` → `Procs running/blocked` →
-   `Concurrent VMs`
+   `Swap usage`（Gauge，GB）→ `Swap cache`（MB）→ `FC memory (total PSS)` →
+   `FC total RSS (GB)` → `VM memory vs FC PSS`
+2. **内存压力** —— `Page-cache pressure` → `Alloc stalls` → `Swap in/out`
+3. **CPU / 机群** —— `Host CPU` → `CPU cores (ublk + VM)` → `Procs running/blocked` →
+   `Concurrent VMs` → `Sandbox states (API)`（有 list API 时）
 
 > 列与图都是**按实际存在的原始数据动态收窄**的：老 raw 目录没有 `memory_mb` 就没有
 > `vm_mem_gb`（`VM memory vs FC PSS` 于是退化为单线，与 `FC memory (total PSS)` 重复
 > → 整张图丢弃）；后端支持 `list_sandbox_states()` 时（e2b/aenv/cubesandbox）末尾追加
 > `Sandboxes running (API)` / `Sandboxes paused (API)` 两列并在最下方加
 > `Sandbox states (API)` 图；fake/docker 无列表 API 时这两列两图都不出现。
-> 全量数据下 Host resources 是 **34 列 + 15 张图**；只有整列全 `NaN` 的序列会被剔除，
+> 全量数据下 Host resources 表头为 **35 列**（含 `t (s)` / `Timestamp`）+ **16 张图**；只有整列全 `NaN` 的序列会被剔除，
 > 不会留下空图或空线。
 
 图表统一 16×8 cm、18 行一个锚点（8 cm ≈ 15 行，余 3 行间隙不重叠），固定在数据表右侧
@@ -780,11 +806,11 @@ regeneratable after any interruption.
 |----|------|-------------|
 | `fc_pss_gb` | 所有 Firecracker microVM 进程的 PSS 之和 | `Σ_vm pss_mb / 1024`（每 VM `pss_mb` 来自 `smaps_rollup`，随 `vm_cpu_raw.csv` 落盘；压测中**不**在采样循环里累加，导出时按每采样时间戳汇总） |
 | `fc_rss_gb` | 所有 Firecracker microVM 进程的 RSS 之和 | `Σ_vm rss_mb / 1024`（每 VM `rss_mb` 与 `pss_mb` **同一个** `smaps_rollup` open、一次页表遍历读出——RSS 搭 PSS 的便车零额外 I/O；同样压测结束后导出时汇总） |
-| `vm_mem_gb` | 机群**申报**给 guest 的内存总量（不含进程自身开销） | `Σ_vm memory_mb / 1024`（每 VM `memory_mb` 来自 FC 进程 cmdline 的 `-m`/MMDS，随 `vm_cpu_raw.csv` 落盘）；老 raw 目录无此列 → 整列与 `VM memory vs FC PSS` 图一起消失 |
+| `vm_mem_gb` | 机群映射的 guest 内存总量（不是申报值） | `Σ_vm memory_mb / 1024`（每 VM `memory_mb` 来自 `get_vm_memory_from_numastat`：优先 `/proc/<pid>/numa_maps` 的节点页合计，`numastat -p` / psutil 仅作回退；随 `vm_cpu_raw.csv` 落盘）；老 raw 目录无此列 → 整列与 `VM memory vs FC PSS` 图一起消失 |
 
-> 两者之差 = 每个 microVM 进程的**宿主侧开销**（FC 自身 RSS/PSS + 页表 + 设备模拟 + 稀疏
-> 缺页未分配的 guest 内存）。差值是常数级时说明超分没有引发实际驻留；差值随并发 VM 数
-> 线性上涨 = 每台 VM 的固定开销在吃内存，超分比要按这个「实际占用」而非申报值算。
+> `fc_pss_gb` 是 FC 进程按比例分摊后的总占用；`vm_mem_gb` 是该进程里 guest 实际映射的
+> 页数。两者之差 ≈ FC 自身结构、页表与设备模拟等非 guest 映射部分（不是「申报 vs 实际」）。
+> 差值随并发 VM 数线性上涨 = 每台 VM 的固定开销在吃内存。
 
 > 用 PSS 而非 RSS：模板/库的共享页在 PSS 里按比例分摊到每个共享者，舰队求和 = 真实边际
 > 内存；RSS 会把同一页在每个 FC 进程里各计一次，严重高估 fleet 总占用。这是本仓库的刻意
@@ -825,8 +851,8 @@ regeneratable after any interruption.
 
 | 列 | 含义 | 来源 / 公式 |
 |----|------|-------------|
-| `swap_in_mib_s` | 从 swap 读入内存的速率 | `Δpswpin × page_size / 2²⁰ / dt`（`/proc/vmstat`） |
-| `swap_out_mib_s` | 内存写回 swap 的速率 | `Δpswpout × page_size / 2²⁰ / dt` |
+| `swap_in_mib_s` | 从 swap 读入内存的速率 | `Δpswpin × page_size / 2²⁰ / dt`（`/proc/vmstat`；raw 消费端固定 4096 字节/页，见 2.7） |
+| `swap_out_mib_s` | 内存写回 swap 的速率 | `Δpswpout × page_size / 2²⁰ / dt`（同上） |
 
 **主机 CPU** —— 图 `Host CPU`，单位 %
 
@@ -861,7 +887,7 @@ regeneratable after any interruption.
 > - **Per-VM sheet（明细下钻）**——逐 VM 的 CPU 速率；多 vCPU 的 VM 单台 >1 核是**正常**的（明细，不是机群聚合，故不适用上面的「单一聚合」口径）。
 >
 > **`vm_cores` 口径取舍（method A）**：只在 VM 于**两个相邻主机端点都存活**时才计入其增量——在一个采样窗**中途**出生或死亡的 VM **不计入**该窗（缺一端基线）。在 exec_ephemeral 高 churn 下这会少计瞬时 VM 的 CPU；那部分残量仍作为交叉校验体现在 `cpu_busy_pct`（主机总占用）里。method B（按时间加权部分窗 jiffies）是后续选项，本次不做。
-> `vm_cores` 的 `dt` 与 `ublk_cores` 的 `dt` 都是主机采样间隔（ublk 子采样 1s，但其 `Δ/dt` 仍按主机端点对齐）。`utime`/`stime` 来自 `/proc/<pid>/stat`。
+> `vm_cores` 的 `dt` 是主机采样间隔；`ublk_cores` 的 `dt` 是该 pid 相邻两个 1 s 子采样之间的间隔（按 `<= 主机采样时刻` 取最后一个子采样，与其前一个子采样求差），不是主机端点间隔。`utime`/`stime` 来自 `/proc/<pid>/stat`。
 
 **进程队列** —— 图 `Procs running/blocked`，单位 个（gauge）
 
@@ -890,7 +916,7 @@ regeneratable after any interruption.
 | `NUMA<N> Anon (GB)` | 节点匿名页 | `AnonPages` |
 | `NUMA<N> File (GB)` | 节点文件页 | `FilePages` |
 | `NUMA<N> SwapCache (MB)` | 节点 swap 缓存 | `SwapCached`（MB 直通） |
-| `NUMA<N> Usage (%)` | 节点内存使用率 | `nodeN/meminfo` `Usage`，直通（**不是** `Used/Total` 现算，内核口径可能不同） |
+| `NUMA<N> Usage (%)` | 节点内存使用率 | `used_mb / total_mb × 100`（`total_mb = 0` 时为 0），由 `get_numa_nodes_memory` 计算后随 `numa_mem_raw.csv` 直通（**不是**内核字段） |
 
 > 图：`NUMA CPU`（每个节点一条）、`NUMA memory used/free`、`NUMA anon vs file`、
 > `NUMA swap cache`，每张图按列名后缀自动收集所有节点的序列。
@@ -901,16 +927,15 @@ regeneratable after any interruption.
 > 倾斜来这张表。同理 NUMA CPU% 是由逐 CPU 计数派生的**另一条链**，不是 `cpu_busy_pct` 的
 > 拆分——两者偶有小差异来自采样相位（`/proc/stat` 聚合行 vs 逐 CPU 行读取时刻不同）。
 
-#### Sheet 3：Per-VM（每虚拟机，按时间快照）
+#### Sheet 3：Per-VM（宽表：每采样一行、每 VM 一列）
 
-每采样点列出每个 VM 进程：`vm_name`、`pid`、该点 CPU 核数
-（`Δ(utime+stime)/_CLK_TCK/dt`）、PSS + RSS（`pss_mb` / `rss_mb`，同一 `smaps_rollup` open 读出）。为控制行数，只保留 CPU 最高的 top-K
-个 VM，其余合并成一行 `other`（核数/PSS/RSS 求和；`--no-pss` / `--no-rss` 时对应整块消失）。本 sheet 是 Sheet 1 `fc_pss_gb` /
+行 = 主机采样点（`t (s)`）；列 = 按平均 CPU 选出的 top-K（K=`MAX_VM_SERIES`=8）个 VM 的 CPU 核数
+（`Δ(utime+stime)/_CLK_TCK/dt`），其余 VM 求和为**额外一列** `other`（不是一行）。表中不写 `vm_name`/`pid`（这两列只在 `vm_cpu_raw.csv`）；PSS/RSS 各为下方独立表（同一 VM 列集，`pss_mb` / `rss_mb` 同一 `smaps_rollup` open 读出），`--no-pss` / `--no-rss` 时对应整块消失。本 sheet 是 Sheet 1 `fc_pss_gb` /
 `fc_rss_gb` / `vm_cores` 的明细下钻——想看是谁在吃内存/CPU 时用它。
 
 #### Sheet 4：Disk IO（每块磁盘）
 
-每块物理盘（`--disks` 或自动发现，排除 loop/ram/sr/zram/md/dm/ublk）的每采样点速率：
+每块物理盘（`--disks` 或自动发现，排除 loop/ram/sr/zram/md/dm/ublk）的每采样点速率。最多保留 16 块（`_MAX_DISK_DEVICES`，按末次 `sectors_read+sectors_written` 取最忙的），其余丢弃并 WARNING。
 
 | 列 | 含义 | 公式 |
 |----|------|------|
@@ -959,19 +984,19 @@ record loop) is always on; only the auxiliary resource collectors toggle.
 |---|---|---|
 | `--no-hugepage` | `collect_hugepage_stats` | Hugepage rows (Summary) |
 | `--no-numa-cpu` | `collect_numa_cpu` | NUMA_Overview CPU% |
-| `--no-host-stats` | `collect_host_stats` | host_resources.svg |
-| `--no-swap` | `collect_swap_stats` | `swap_*` columns (Host resources) / swap.svg |
-| `--no-host-mem-detail` | `collect_host_mem_detail` | cached/buffers/dirty/writeback columns (Host resources) |
-| `--no-pressure` | `collect_host_pressure` | pressure columns (Host resources) / host_pressure.svg |
+| `--no-host-stats` | `collect_host_stats` | Summary `Host Avg/Peak Memory` rows are omitted; `Host Avg/Peak CPU` survive when `host_cpu_raw.csv` exists. CPU/memory series drop from `host_resources.svg` and `cpu.svg`; the files are still written while detail/pressure history exists. Host resources CPU/mem columns remain (raw-CSV-derived). |
+| `--no-swap` | `collect_swap_stats` | `swap.svg`; swap rows in the `resource_report.xlsx` Summary are **omitted**, not zeroed. Host resources `swap_*` columns remain (derived from the always-dumped `host_mem_raw.csv` / `host_vmstat_raw.csv`). |
+| `--no-host-mem-detail` | `collect_host_mem_detail` | Summary `Dirty Avg`/`Dirty Peak`/`Writeback Peak` become 0 and the dirty/writeback series drop from `host_resources.svg`; Host resources cached/buffers/dirty/writeback columns remain (raw-CSV-derived). |
+| `--no-pressure` | `collect_host_pressure` | `host_pressure.svg`; Summary `Page Scan Peak`/`Page Reclaim Peak`/`File Refault Peak` become 0. Host resources pressure columns remain (raw-CSV-derived). |
 | `--no-psi` | `collect_psi` | `host_psi_raw.csv` (hosts without `/proc/pressure` warn once and skip) |
-| `--no-numa-memory` | `get_numa_nodes_memory` | `numa_mem_raw.csv` + NUMA memory columns / numa.svg |
-| `--no-vm-total` | `collect_vm_total_memory` | `vm_mem_gb` column (Host resources) / vm_total.svg |
-| `--no-disk` | `collect_disk_stats` | `disk_io_raw.csv` + Disk IO sheet / disk_io.svg / disk_latency.svg |
-| `--no-ublk` | `collect_ublk_count` | `ublk_cpu_raw.csv` (ublk_cores) |
-| `--no-ublk-daemon` | `collect_ublk_daemon` | `ublk_cores` column (Host resources) |
+| `--no-numa-memory` | `get_numa_nodes_memory` | `numa_mem_raw.csv` + Host resources NUMA memory columns; the memory series drop from `numa.svg` (the file is still written while NUMA CPU history exists). |
+| `--no-vm-total` | `collect_vm_total_memory` | `vm_total.svg` (and summary.csv `VM Total Memory` rows). `vm_mem_gb` in Host resources remains (derived from always-dumped `vm_cpu_raw.csv` `memory_mb`). |
+| `--no-disk` | `collect_disk_stats` | `disk_io_raw.csv` + Disk IO sheet + `disk_latency.svg`; `disk_io.svg` is still written (ublk Devices panel only) while `ublk_history` exists. |
+| `--no-ublk` | `collect_ublk_count` | `ublk_history` (Summary `ublk Devices Peak` and the ublk panel of `disk_io.svg`). `ublk_cpu_raw.csv` / `ublk_cores` are gated by `--no-ublk-daemon`, not this flag. |
+| `--no-ublk-daemon` | `collect_ublk_daemon` | `ublk_cpu_raw.csv`; Host resources `ublk_cores` renders blank (all-NaN column, ublk series dropped from `CPU cores (ublk + VM)`). |
 | `--no-hostproc` | `collect_host_procs` | `HostProc` sheet (in `host_resources.xlsx`) + `hostproc_cpu_raw.csv` |
-| `--no-pss` | skips the per-VM smaps_rollup walk (`_read_pss_rss_mb`) | `fc_pss_gb` column + Per-VM PSS block **omitted** (column disappears, not zeroed); RSS, when `--no-rss` is unset, falls back to a cheap `/proc/<pid>/status` VmRSS read, so `fc_rss_gb` is kept |
-| `--no-rss` | per-VM `rss_mb` key gate in `_read_pss_rss_mb` | `fc_rss_gb` column **omitted** (disappears); PSS in the same smaps_rollup open is unaffected, so `fc_pss_gb` is kept |
+| `--no-pss` | skips the per-VM smaps_rollup walk (`_read_pss_rss_mb`) | `fc_pss_gb` column + Per-VM PSS block **omitted** (column disappears, not zeroed); the raw `vm_cpu_raw.csv` keeps an empty `pss_mb` column. RSS, when `--no-rss` is unset, falls back to a cheap `/proc/<pid>/status` VmRSS read, so `fc_rss_gb` is kept |
+| `--no-rss` | per-VM `rss_mb` key gate in `_read_heavy_vm_fields` (after the shared `_read_pss_rss_mb` open) | `fc_rss_gb` column **omitted** (disappears); PSS in the same smaps_rollup open is unaffected, so `fc_pss_gb` is kept |
 | `--no-devkit-mem` | `devkit_mem` sub-tool | DevKit_Memory / NUMA_Bandwidth |
 | `--no-devkit-topdown` | `devkit_top_down` sub-tool | DevKit_TopDown |
 
@@ -984,8 +1009,10 @@ path already skips them).
 alone leaves ublk device counts and daemon-core samples captured (in
 `ublk_history` / `ublk_daemon_history` and `ublk_cpu_raw.csv`) and they still
 land on the `Host resources` sheet (`ublk_cores`), since that sheet is derived
-from raw CSVs rather than from `disk_history`. `ublk_daemon` pads to 0 on hosts with no `uvm-ublk-daemon` process
-(non-ublk backends), so it is safe to leave enabled unconditionally.
+from raw CSVs rather than from `disk_history`. `ublk_daemon` degrades gracefully
+on hosts with no `uvm-ublk-daemon`: `ublk_cpu_raw.csv` is not created and Host
+resources `ublk_cores` is an all-NaN (blank) column with the ublk chart line
+dropped — not padded to 0.
 
 From bench-core, the same switches forward through a single `monitor.skip`
 list (hyphenated stems):
@@ -1004,29 +1031,31 @@ A `Summary` row at `0` for a disabled collector means "no samples collected"
 (the collector never ran), which is indistinguishable from "the metric
 genuinely measured 0" in the exported value alone — consult the corresponding
 timeline sheet's presence to tell them apart (absent sheet = not collected).
+Exception: the swap Summary rows are omitted entirely (not zeroed) when
+`--no-swap` is set.
 
 ---
 
 ## 3. Using metrics for bottleneck identification
 
 ### CPU bottleneck
-- `bench_core`: the kernel doesn't emit CPU TopDown — inspect task `Avg Latency` + `P99 Latency`, the `[Round Comparison]` Tail ratio, and creation-timing P95/P99 to localize lifecycle regressions.
+- `bench_core`: the kernel doesn't emit CPU TopDown — inspect task `Avg Latency` + `P99 Latency`, the `[Round Comparison]` `Tail` column (tail ratio), and creation-timing P95/P99 to localize lifecycle regressions.
 - `vm_monitor`: high `Backend Bound (%)` / `Bad Speculation (%)` on `DevKit_TopDown`; low `IPC` on `KSys`; high `VM Avg CPU` / `VM Peak Total CPU` on `Summary`.
 
 ### Memory / cache bottleneck
-- `vm_monitor`: high `Mem Bound (%)` / `L3 Bound (%)` (`DevKit_TopDown`); high `L2D/L1D Miss (%)` (`DevKit_Memory`); high `L2/L3 Miss Latency Avg` (`KSys`); rising `Dirty Peak` / `Writeback Peak` (`Summary`, Host resources sheet).
+- `vm_monitor`: high `Mem Bound (%)` / `L3 Bound (%)` (`DevKit_TopDown`); high `L2D/L1D Miss (%)` (`DevKit_Memory`); high `L2 Miss Latency Avg` / `L3 Miss Latency Avg` (`KSys`); rising `Dirty Peak` / `Writeback Peak` (`Summary`, Host resources sheet).
 
 ### NUMA / interconnect
-- `vm_monitor`: compare per-node `Read (MB/s)` / `Write (MB/s)` (`NUMA_Bandwidth`); high `Avg Read (ns)` / `Avg Write (ns)` (`UBWatch_Latency`); per-node `NUMA{N} Usage (%)` drift on the NUMA sheet / `numa.svg`.
+- `vm_monitor`: compare per-node `Read (MB/s)` / `Write (MB/s)` (`NUMA_Bandwidth`); high `Avg Read (ns)` / `Avg Write (ns)` (`UBWatch_Latency`); per-node `NUMA{N} Usage (%)` drift on the host_resources NUMA sheet (`numa.svg` plots NUMA memory used and NUMA CPU usage, not usage %).
 
 ### Disk I/O
 - `vm_monitor`: high `{dev} Util (%)` + rising `{dev} Read/Write Await (ms)` + `{dev} Queue Depth` (Disk IO sheet / `disk_io.svg` / `disk_latency.svg`); `Disk Write Peak` on `Summary`.
 
 ### Swap / memory pressure
-- `vm_monitor`: rising `Swap In/Out Rate` + `Swap Cached` (Host resources sheet / `swap.svg`); high `Page Scan` / `Page Reclaim` / `File Refault` (Host resources sheet / `host_pressure.svg`); `Swap Peak Usage %` on `Summary`.
+- `vm_monitor`: rising `Swap In/Out Rate` + `Swap Cached` (Host resources sheet / `swap.svg`); high `Page scan (MiB/s)` / `Page reclaim (MiB/s)` / `File refault (MiB/s)` (Host resources / `host_pressure.svg`), or `Page Scan Peak` / `Page Reclaim Peak` / `File Refault Peak` (Summary); `Swap Peak Usage %` on `Summary`.
 
 ### Sandbox lifecycle (kernel)
-- `bench_core`: `--create-only` creation-timing P95/P99 of `create_elapsed` vs `ready_check_elapsed` to localize startup cost; workflow `Verify Success:` (coding) and `Success Rate:` + Tail ratio (browser/document) to localize task regressions.
+- `bench_core`: `--create-only` creation-timing P95/P99 of `create_elapsed` vs `ready_check_elapsed` to localize startup cost; workflow `Verify Success:` (coding) and `Success Rate:` + `Tail` column (tail ratio; browser/document) to localize task regressions.
 
 ---
 
