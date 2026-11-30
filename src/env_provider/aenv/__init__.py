@@ -156,9 +156,10 @@ class AenvProvider(E2BProvider):
     # silicon L3 domain (AMD CCD / Kunpeng CL; round-robin by sandbox index)
     # so concurrent VMs don't contend for the same physical cores. Opt-in via
     # ``aenv.ccl_bind``;
-    # viable in exec_only / exec_ephemeral (lifecycle respawns the
-    # firecracker on each resume -> pid unstable); best-effort (Linux + root on
-    # the AENV host);
+    # viable wherever the firecracker is not paused/resumed (browser / coding /
+    # document workflows and exec_only / exec_ephemeral replay; lifecycle is
+    # excluded because each resume respawns the firecracker -> pid unstable);
+    # best-effort (Linux + root on the AENV host);
     # never unwinds a successful create. See :mod:`env_provider.aenv._ccl`.
     def prepare_env(self) -> None:
         """Validate ``pin_cpus`` once, before any sandbox exists.
@@ -296,16 +297,14 @@ class AenvProvider(E2BProvider):
     def _ccl_active(self) -> bool:
         """True iff CCL binding should run for this run.
 
-        Binding is viable in ``exec_only`` / ``exec_ephemeral``: the firecracker
-        pid is stable for the bind window (exec_only: the whole run, no
-        pause/resume; exec_ephemeral: per round -- create_one -> bind -> run ->
-        kill_one, no resume). In lifecycle each ``resume`` respawns
-        the firecracker under a new pid (AENV pause kills the process; resume
-        takes a fresh one from the warm pool), so the pid is unstable and
-        re-binding per resume would block the stress path (post-resume commands
-        depend on the binding). Read the replay mode off the kernel's workflow
-        view; a missing/non-replay config skips (backward compat: ``ccl_bind``
-        is a no-op outside exec_only / exec_ephemeral).
+        Binding is viable wherever the firecracker pid is stable for the bind
+        window: non-replay workflows (browser / coding / document create the
+        fleet once and never pause it), and replay ``exec_only`` /
+        ``exec_ephemeral``. In lifecycle each ``resume`` respawns the
+        firecracker under a new pid (AENV pause kills the process; resume takes
+        a fresh one from the warm pool), so the pid is unstable and re-binding
+        per resume would block the stress path (post-resume commands depend on
+        the binding). Mirrors :meth:`_pin_active`'s mode gate.
         """
         if not getattr(self._config, "ccl_bind", False):
             return False
@@ -318,12 +317,11 @@ class AenvProvider(E2BProvider):
             return False
         wf = getattr(self._kernel_config, "workflow_config", None)
         mode = getattr(wf, "replay_mode", None)
-        if mode not in ("exec_only", "exec_ephemeral"):
+        if mode == "lifecycle":
             logger.warning(
-                "ccl_bind is set but replay mode is %r; CCL binding applies only "
-                "to exec_only / exec_ephemeral (lifecycle respawns the "
-                "firecracker on each resume, so the pid is unstable). Skipping CCL "
-                "binding for this run.",
+                "ccl_bind is set but replay mode is %r; each resume respawns the "
+                "firecracker from the warm pool, so the pid is unstable. Skipping "
+                "ccl_bind for this run.",
                 mode,
             )
             return False

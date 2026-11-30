@@ -106,9 +106,10 @@ class _FakeSbx:
 def _make_provider(monkeypatch, *, ccl_bind=False, total_count=1, replay_mode="exec_only"):
     """Build an AenvProvider with a fake e2b SDK + an attached ReplayConfig.
 
-    ``replay_mode`` defaults to ``exec_only`` (one of the two modes where CCL
-    binds); pass ``"lifecycle"`` / ``None`` to exercise the
-    skip path, or ``"exec_ephemeral"`` for the create_one bind path.
+    ``replay_mode`` defaults to ``exec_only`` (one of the two replay modes
+    where CCL binds); pass ``"lifecycle"`` to exercise the skip path, ``None``
+    for a non-replay workflow (browser/coding/document -- also binds), or
+    ``"exec_ephemeral"`` for the create_one bind path.
     """
     monkeypatch.setattr("env_provider.e2b.manager.Sandbox", _FakeSandboxCls())
     wf = ReplayConfig(replay_mode=replay_mode) if replay_mode is not None else None
@@ -646,17 +647,16 @@ def test_create_all_skips_ccl_in_lifecycle(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         provider.create_all()
     assert calls == []  # lifecycle respawns the firecracker -> no bind
-    assert any("exec_only" in r.message for r in caplog.records)
+    assert any("lifecycle" in r.message for r in caplog.records)
 
 
-def test_create_all_skips_ccl_when_mode_unknown(monkeypatch, caplog):
-    # No workflow_config -> replay_mode is None -> skip (backward compat).
+def test_create_all_binds_without_replay_mode(monkeypatch):
+    # Non-replay workflows (browser / coding / document) create the fleet once
+    # and never pause it -> the firecracker pid is stable, so ccl_bind applies.
     provider = _make_provider(monkeypatch, ccl_bind=True, total_count=1, replay_mode=None)
     calls = _record_binds(monkeypatch)
-    with caplog.at_level(logging.WARNING):
-        provider.create_all()
-    assert calls == []
-    assert any("exec_only" in r.message for r in caplog.records)
+    provider.create_all()
+    assert calls == [("sbx-1", 0)]
 
 
 def test_create_all_skips_ccl_when_disabled(monkeypatch):

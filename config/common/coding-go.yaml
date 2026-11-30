@@ -59,6 +59,16 @@ aenv:
   # pin (each resume respawns the firecracker). Cloud e2b ignores the key.
   # See src/env_provider/aenv/__init__.py (_pin_fc).
   pin_cpus: null
+  # CCL/NUMA binding (aenv only; root on the AENV host). At create, pin each
+  # sandbox's firecracker (all threads) to a detected domain, round-robin by
+  # sandbox index; failures warn + skip. With ccl_cpuset_root (cgroup v1) the
+  # firecracker is moved into <root>/numa<N> (cpuset.cpus/mems +
+  # memory_migrate=1) so guest RAM is node-local too; granularity is then
+  # forced to NUMA, and the AENV server should start inside <root>.
+  # Full docs: config/common/replay.yaml. Lifecycle replay skips the bind.
+  ccl_bind: false              # <- the on/off switch
+  # ccl_granularity: numa      # auto (L3/CL) | l3 | numa | socket | config
+  # ccl_cpuset_root: /sys/fs/cgroup/cpuset/aenv
   env:                              # AENV server env (E2B SDK pointed at AENV)
     E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
     E2B_API_KEY: "your_e2b_api_key_here"
