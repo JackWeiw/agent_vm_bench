@@ -65,3 +65,6 @@ Thumbs.db
 
 # Claude Code
 .claude/
+
+# Local working notes (plans/specs)
+docs/superpowers/

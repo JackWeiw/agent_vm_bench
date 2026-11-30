@@ -214,7 +214,7 @@ Multi-template routing: trajectories may declare per-file concrete templates via
 ### Git / commit / PR rules (mandatory)
 
 - **Branch first.** Never commit directly to `main`; cut a feature branch (`feat/...`).
-- **Relevant files only.** `git add` only the files relevant to the change — never `git add -A` with unrelated churn. **Never commit `docs/superpowers/*`** (plans/specs are local working docs).
+- **Relevant files only.** `git add` only the files relevant to the change — never `git add -A` with unrelated churn.
 - **Pre-commit before commit.** Run `python -m pre_commit run --files <files>` on the staged set; fix failures before committing.
 - **No Claude attribution.** Do not add `Co-Authored-By: Claude` or similar trailers.
 - **Commit messages** via heredoc `git commit -F - <<'EOF'`; Conventional Commit prefixes (`feat:`, `fix:`, `refactor:`, `docs:`, `ci:`, `chore:`).

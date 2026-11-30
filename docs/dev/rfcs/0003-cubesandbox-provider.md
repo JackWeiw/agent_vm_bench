@@ -139,7 +139,7 @@ The contract, kernel, `BaseSandboxManager`, and `ReadyChecker` are unchanged —
 - RFC 0001 — the `EnvironmentProvider` abstract layer this provider plugs into.
 - `src/env_provider/aenv/` — the existing lifecycle-capable provider template (`pause`/`resume`/`snapshot_sizes`/`create_one`/`kill_one`).
 - `src/env_provider/e2b/` — the SDK-backed `BaseSandboxManager` pattern (create/detect/cleanup/exec/detect_from_file) this mirrors.
-- `docs/superpowers/specs/2026-06-21-vm-monitor-refactor-design.md` — documents adding a new VMM type (the `cube-hypervisor` follow-on).
+- `vm_monitor/vmm/` — the VMM adapter pattern (`get_process_names` / `extract_vm_id` / `get_vms_realtime`) a new VMM type implements.
 - CubeSandbox SDK: `sdk/python/cubesandbox/` (`Sandbox`, `Config`, `SnapshotInfo`, `SandboxState`, `CommandResult`); OpenAPI at `openapi.yml`.
 
 ## Unresolved questions
