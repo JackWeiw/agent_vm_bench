@@ -1,18 +1,47 @@
-# bench-core 使用指南（src 内核）
+# bench-core 使用指南
 
-> 主机无关的压测内核,通过 `EnvironmentProvider` 抽象驱动 e2b / docker / fake。
+> 主机无关的压测内核,通过 `EnvironmentProvider` 抽象驱动 e2b / docker / aenv / cubesandbox / sandboxsched / fake。
 > 与冻结的 legacy `e2b_bench/`、`docker_bench/` 并存,互不影响(共享零代码)。
+> 加一个后端 = 新增一个 `env_provider` 子模块,内核和契约都不用动。
 > 架构原理见设计文档 `docs/dev/rfcs/0001-environment-provider.md`。
 
 ## 概述
 
 `bench_core` 把压测流程从沙箱实现里解耦:内核只通过一个 `exec()` 原语下发命令,
-沙箱后端(e2b / docker / 未来的 kata / agentenv)只负责把命令送进沙箱并返回结果。
+沙箱后端(e2b / docker / aenv / cubesandbox / sandboxsched / 未来的 kata)只负责把命令送进沙箱并返回结果。
 因此切换后端只需 `--provider`,**同一份压测配置在任一后端上跑同一套压力曲线**。
 
 - `src/bench_core/` — 内核:`run_benchmark` 脊柱、stats/round_robin/task_runner、KernelConfig
-- `src/env_provider/` — 契约(`EnvironmentProvider` ABC + `SandboxInstance`)+ e2b/docker/fake 实现
-- `config/common/` — 后端无关的工作流配置(每个文件同时带 `e2b:` 和 `docker:` 块)
+- `src/env_provider/` — 契约(`EnvironmentProvider` ABC + `SandboxInstance`)+ e2b/docker/aenv/cubesandbox/sandboxsched/fake 实现
+- `config/common/` — 后端无关的工作流配置(每个文件携带它涉及的后端块:browser/coding/document 是
+  `e2b:` + `docker:`;replay 还有 `aenv:` / `cubesandbox:` / `sandboxsched:`),`--provider` 决定读哪块
+
+---
+
+## 快速开始
+
+```bash
+python3 -m venv venv && source venv/bin/activate
+pip install -e .
+
+# 1) 内核冒烟 —— 不需要任何后端 SDK,几秒钟
+bench-core --provider fake --config config/common/browser.yaml --create-only -n 1
+
+# 2) 真实后端:第一次跑把集群压小(主路径是 AgentENV)
+bench-core --provider aenv --config config/common/replay-ephemeral.yaml -n 8 --test-duration 600
+bench-core --provider docker --config config/common/docker.yaml --create-only -n 2   # 或:本地 docker
+```
+
+第 2 步需要先改配置(仓库里的 YAML 不默认满足):
+
+- **aenv** —— `aenv:` 块要指向你的服务端(`template` = 镜像/disk 名字、`env.E2B_API_URL` /
+  `E2B_SANDBOX_URL`,贴上 `E2B_ACCESS_TOKEN` / `E2B_API_KEY`;保留占位符则回退 `~/.e2b/config.json`)。
+- **replay** —— 轨迹池默认是 `replay.trajectory_dir: trajectories/swe-bench`,先把轨迹放好
+  (或改路径);`template_manifest` 不配时所有轨迹都用 `aenv.template`。
+- **docker** —— `docker.image` 必须是本地已存在的镜像(仓库里的名字是占位,见 §7)。
+
+`-n 8` 必须加:replay 配置默认声明 384 个沙箱,不加会按 384 个去申请。只验连通性时,可临时把
+`replay.delay_scale` 改成 `0.02`(思考时间压缩 50 倍),出真实数字前还原 `1.0`。
 
 ---
 
@@ -25,26 +54,26 @@ editable 安装后,`bench-core` 和 `python -m bench_core` 都可直接用,**无
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-python -m pip install -e .
+pip install -e .
 ```
 
-`pip install -e .` 会按 `pyproject.toml` 自动拉取核心依赖(`psutil`、`paramiko`、
+`pip install -e .` 会按 `pyproject.toml` 自动拉取核心依赖(`e2b`、`psutil`、`paramiko`、
 `flask`、`PyYAML`、`pandas`、`openpyxl` 等),无需再单独 `pip install -r requirements.txt`。
 
-可选后端 SDK(用到哪个装哪个;不用可不装):
+其余后端 SDK 是可选的 —— 用哪个装哪个(`fake` 不需要任何 SDK):
 
 ```bash
-pip install 'e2b>=2.0,<2.47'   # --provider e2b / aenv
-pip install docker              # --provider docker
+pip install docker                    # --provider docker
+pip install -e ".[sandboxsched]"      # --provider sandboxsched
+pip install -e ".[cubesandbox]"       # --provider cubesandbox
 ```
 
-> **e2b 版本上限(`<2.47`)。** AENV 服务端暴露的 E2B-compatible API 对齐 e2b SDK
+> **e2b 版本 pin(`2.46.0`)。** AENV 服务端暴露的 E2B-compatible API 对齐 e2b SDK
 > **2.46.x**;e2b **2.47+** 改了 `Sandbox.create` 的请求形状,AENV 路由会回
 > `405 Method Not Allowed`(表现为 `--provider aenv` 时所有沙箱创建失败、`total=0`)。
-> `pyproject.toml` / `requirements.txt` 已 pin `e2b>=2.0,<2.47`,直接 `pip install -e .`
-> 即带上;手动装时务必带上限。e2b 云端不受影响,仅 AENV 服务端需等其跟进新 API 形状后
-> 才能放开上限。
-
+> `pyproject.toml` 已 pin `e2b==2.46.0`,直接 `pip install -e .` 即带上;不要把版本浮动越过它。
+> e2b 云端不受影响,仅 AENV 服务端需等其跟进新 API 形状后才能放开。
+>
 > 验证安装:`bench-core --provider fake --config config/common/browser.yaml --create-only -n 1`
 > 能跑通即内核 + CLI + 配置解析全部就绪(fake 不需要任何 SDK)。
 
@@ -54,10 +83,11 @@ pip install docker              # --provider docker
 
 ### 2.1 配置文件结构
 
-`config/common/` 下每个 YAML = 一个工作流,同时携带两个后端块:
+`config/common/` 下每个 YAML = 一个工作流,携带它涉及的后端块(browser/coding/document 是
+`e2b:` + `docker:`;replay 还有 `aenv:` / `cubesandbox:` / `sandboxsched:`):
 
 ```yaml
-workflow_type: browser        # browser | coding | document
+workflow_type: browser        # browser | coding | document | replay
 
 e2b:                          # --provider e2b 读这一块
   template: "openclaw-browser-v1"
@@ -71,7 +101,7 @@ docker:                       # --provider docker 读这一块
   cpu_limit: 2.0
   memory_limit: "2g"
 
-# === 共享压力段(两个后端都读,→ KernelConfig)===
+# === 共享压力段(所有后端都读,→ KernelConfig)===
 sandbox:      { total_count: 100, ... }
 create_batch: { size: 20, interval: 3 }
 task_batch:   { size: 10, interval: 5 }
@@ -95,6 +125,11 @@ report:       { output_dir: "results/browser", filename_prefix: "browser_bench" 
 | `coding-c.yaml` | coding | C(redis/redis),FTP/PTP 走真实 `make` + `./runtest` Tcl 测试套,其余 pair 走 `make` + gcc 探针 |
 | `coding-cpp.yaml` | coding | C++(nlohmann/json),FTP/PTP 走真实 CMake doctest 目标(`test-udt_cpp11`,`-r=xml`),其余 pair 走 CMake + g++ 探针 |
 | `docker.yaml` | browser | docker 专用的小压力档(10 容器,单 Weibo url) |
+| `pdf_bench.yaml` | document | PDF 场景回放(镜像内 seed) |
+| `xlsx_bench.yaml` | document | XLSX 场景回放(镜像内 seed) |
+| `replay.yaml` | replay | aenv lifecycle 1:1 基线(见 §8) |
+| `replay-exec-only.yaml` | replay | exec_only 基线(e2b/docker/fake) |
+| `replay-ephemeral.yaml` | replay | exec_ephemeral profile(`EphemeralCapable` provider) |
 
 ### 2.3 coding 配置为何这么薄
 
@@ -124,15 +159,15 @@ YAML 里 `your_e2b_access_token_here` / `your_e2b_api_key_here` 是占位符。
 ## 3. CLI
 
 ```
-bench-core --config <yaml> --provider {fake,e2b,docker,aenv,cubesandbox} [模式/参数]
+bench-core --config <yaml> --provider {fake,e2b,docker,aenv,cubesandbox,sandboxsched} [模式/参数]
 ```
 
 | 参数 | 说明 |
 |------|------|
 | `--config` | YAML 配置路径 |
-| `--provider` | `fake`(无 SDK)/ `e2b` / `docker` / `aenv` / `cubesandbox` |
+| `--provider` | `fake`(无 SDK)/ `e2b` / `docker` / `aenv` / `cubesandbox` / `sandboxsched` |
 | `-n, --total-count` | 覆盖沙箱总数 |
-| `--workflow-type` | `browser` / `coding` / `document` |
+| `--workflow-type` | `browser` / `coding` / `document` / `replay` |
 | `-bm, --benchmark-mode` | `fixed` / `round_robin` |
 | `--round-count` / `--round-size` / `--test-duration` / `--benchmark-percent` | 覆盖压测参数 |
 | `--create-only` | 只创建+就绪检查+存 ID,然后退出(沙箱保留) |
@@ -140,6 +175,13 @@ bench-core --config <yaml> --provider {fake,e2b,docker,aenv,cubesandbox} [模式
 | `--warmup-only` | 创建/检测 + 预热,然后退出(沙箱保留) |
 | `--cleanup` | 列出+销毁所有现有沙箱,然后退出 |
 | `-o, --output-dir` | 覆盖报告输出目录 |
+| `--report-format` | `txt`(默认)/ `xlsx` / `both`(xlsx 额外产出 openpyxl 工作簿) |
+| `--vm-monitor` | `auto`(默认,按 provider `vmm_type`)/ `true` / `false` |
+| `--no-vm-monitor` | 直接关掉 vm_monitor(覆盖 `--vm-monitor` 与 YAML) |
+| `--log-level` | `debug`(还会打印非零退出步骤的 stderr)/ `info`(默认)/ `warning` |
+
+> `--cleanup` 对 sandboxsched 按归属标签限定作用域:只销毁本配置 `sandbox_group` 内由 bench-core
+> 创建的沙箱,其他 group 或其他工具的沙箱不动。
 
 > `bench-core` 找不到?见文末排错。等价写法:`python -m bench_core ...`。
 
@@ -271,8 +313,8 @@ coding 配置里的 `ubuntu-openclaw-coding-{ts,go,python}:24.04-arm64` 是占�
 
 `workflow_type: replay` 把录制的 SWE-bench agent 轨迹(有序 shell + `str_replace_editor`
 动作,带 per-step `delay_time`)通过 `provider.exec()` 原样回放。同一份压力曲线可跑在
-aenv(lifecycle pause/resume)或 e2b/docker(exec_only)上。`config/common/replay.yaml` 是
-aenv lifecycle 内存超卖压测的 1:1 基线配置。
+aenv(lifecycle pause/resume)、cubesandbox 或 e2b/docker/sandboxsched(exec_only)上。
+`config/common/replay.yaml` 是 aenv lifecycle 内存超卖压测的 1:1 基线配置。
 
 ### 8.1 三种 mode
 
@@ -349,9 +391,11 @@ bench-core --provider aenv --config config/common/replay.yaml -n 768
 
 ### 8.3 轨迹格式与 template_manifest
 
+- **轨迹池。** `replay.trajectory_dir` 指向轨迹目录(仓库的 replay 配置默认
+  `trajectories/swe-bench`,需要先把轨迹放好,或改成你的路径);池子为空时回放 0 步。
 - bench-core 的 loader 期望每个轨迹 JSON 为
   `{instance_id, environment, trajectory:[{action, delay_time}, ...]}`,在首个
-  `submit/finish/done` 处截断(见 `src/bench_core/replay_payload.py`)。若你的轨迹是别的
+  `submit/finish/done` 处截断(见 `src/bench_core/payload/replay_payload.py`)。若你的轨迹是别的
   字段名(如 sweagent 原始格式),需先转成 `.replay.json`。
 - `template_manifest` 是 `{trajectory相对路径: template}` 的 side JSON。它是**运行集的唯一来源**:
   manifest 里没有的轨迹(或映射到 null/非字符串值)会被 WARNING + 跳过,**不回落**到 provider 默认模板。

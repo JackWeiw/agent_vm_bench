@@ -19,12 +19,100 @@ trial 是否跑完。
 
 ## 1. 快速开始
 
+### 1.1 真实 aenv 扫描 —— 改五处,一条命令
+
+sweep 文件里只有**扫描**旋钮。凭据、后端地址、镜像都在它指向的 **base profile**
+(`base_config: config/common/replay-ephemeral.yaml`)里,先改那个文件。跳过这一步就是"扫描起来了
+但每个 trial 都 invalid"的常见原因。
+
+**前置:轨迹池。** base profile 的 `replay.trajectory_dir` 默认是 `trajectories/swe-bench`,
+先把轨迹放好(或改成你的路径);没有轨迹池时每个 trial 都回放 **0 个 step**、全部判 invalid
+(exec_ephemeral 还会先把机队建起来再空跑)。轨迹格式见
+[bench-core-usage-zh.md §8.3](bench-core-usage-zh.md#83-轨迹格式与-template_manifest)。
+
+**1 —— 安装**(aenv 走的 `e2b` 是核心依赖,没有独立的 aenv 包,`pip install -e .` 就够了):
+
+```bash
+python3 -m venv venv && source venv/bin/activate
+pip install -e .
+```
+
+**2 —— 让 base profile 指向你的 AENV 服务。** `config/common/replay-ephemeral.yaml` 的 `aenv:` 块:
+
+```yaml
+aenv:
+  template: "openclaw-coding-python-v1"     # ← 你的 AENV 镜像(disk)名字
+  aenv_home_path: "/var/lib/aenv"           # ← 取消注释;AENV 服务端 home(只用于快照体积
+                                            #   扫描,exec_ephemeral 下不起作用)
+  env:
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"   # ← 贴你的 token
+    E2B_API_KEY: "your_e2b_api_key_here"             # ← 贴你的 key
+    E2B_DOMAIN: "your_aenv_domain_here"
+    E2B_API_URL: "http://127.0.0.1:8000"      # 控制面(POST /sandboxes)
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 数据面(envd 代理)
+```
+
+保留 `your_e2b_*` 占位符也可以——它们被当作未设置,回落到 `~/.e2b/config.json`,token/key 放那里
+一样。但 `template` 和两个 URL 必须改对。
+
+**3 —— 该 skip 的监控 skip 掉。** `vm_monitor` 采的是**宿主机**,它的重采集工具会和你正在测的
+负载抢资源。同一个文件的 `monitor:` 块:
+
+```yaml
+monitor:
+  skip_charts: true                              # k×N 规模下出图会占掉导出的大头
+  skip: [hugepage, numa-cpu, host-stats, psi]    # 按需增减
+```
+
+`skip` 接受这些 stem(按需取舍;未知名字会被丢掉):
+
+- **内存/页缓存**:`swap`、`hugepage`、`pressure`、`psi`、`numa-memory`
+- **CPU/NUMA**:`numa-cpu`、`host-stats`
+- **VM/进程**:`vm-total`、`pss`、`rss`、`ublk`、`ublk-daemon`、`hostproc`
+- **磁盘**:`disk`
+- **devkit**:`devkit-mem`、`devkit-topdown`
+
+想整轮扫描都不要宿主机采集,就改 sweep 文件里的 `no_vm_monitor: true`。
+
+**4 —— 设超分比和时间窗**,在 `config/oversub/exec-ephemeral-1to3.yaml`:
+
+```yaml
+ratios: [1, 2, 3]     # k;total_count = k×N,N = replay.running_concurrency(默认 384)
+test_duration: 7200   # 每 trial 上限(秒);真实曲线至少 2h。长跑用 600000
+# trial_timeout_sec: 0  # test_duration > 6h 时取消注释——默认 21600s(6h)兜底会提前
+                        # SIGKILL 掉还在跑的 trial
+```
+
+`N` 本身是 base profile 里的 `replay.running_concurrency` —— 宿主机基线机队不同就在那里改,不要在
+sweep 文件改(exec_ephemeral 里它只是 `total_count = k×N` 的基线,没有准入闸)。
+
+**5 —— 跑:**
+
+```bash
+oversub-bench --provider aenv --sweep-config config/oversub/exec-ephemeral-1to3.yaml
+```
+
+先跑一次 `--dry-run`:它只打印每个生成的 `trial.yaml` 和内核命令、不启动任何东西,几秒内就能发现
+路径写错或占位符没改,而不是几小时后才发现。进度和产物落在 `<output_root>/` 下;最后要看的曲线是
+`ratio-summary.csv`(§6)——`stress_throughput_gain_vs_1_1_pct` 对 `time_degradation_vs_1_1_pct`
+就是结论。Ctrl-C 中断后用 `--reuse` 续跑(已 valid 的 trial 跳过)。
+
+### 1.2 先冒烟(fake,秒级)
+
 ```bash
 # fake 冒烟 —— 秒级跑通整条产物链。必须钉住 --modes exec_ephemeral:
 # FakeProvider 只支持 EphemeralCapable(非 lifecycle),不钉的话 lifecycle trial 全判 invalid。
 oversub-bench --config config/common/replay-exec-only.yaml --provider fake --modes exec_ephemeral \
   --ratios 1,2,3 --test-duration 5 --output-root results/fake_sweep
+```
 
+这条冒烟只验证产物链,不看吞吐:5 秒窗口连最短的一条轨迹都跑不完,所以 `valid=False` /
+`succeeded=0` 是预期结果——要确认的是 `run_summary.json`、`trial-summary.csv` 和 obs workbook
+都按结构生成出来了。
+
+### 1.3 现成扫描与单旋钮覆盖
+
+```bash
 oversub-bench --sweep-config config/oversub/lifecycle-1to3.yaml          # 一个现成扫描
 oversub-bench --sweep-config config/oversub/template.yaml --ratios 4     # 覆盖单个旋钮
 oversub-bench --config config/common/replay.yaml --provider aenv --ratios 1,2,3   # 无 sweep-config
@@ -32,9 +120,10 @@ oversub-bench --config config/common/replay.yaml --provider aenv --ratios 1,2,3 
 
 优先级:**CLI 旗标 > sweep-config > 内置默认**。`--sweep-config` 承载所有旋钮 + `base_config`;
 `--config` 仅在 sweep-config 没设 `base_config` 时必填。完整旗标集见 `oversub-bench --help`
-(`--running-concurrency`、`--modes`、`--repeats`、`--test-duration`、`--multiplier`、`--shards`、
-`--failure-tolerance`、`--cooldown-sec`、`--cleanup-between-trials`、`--trial-timeout-sec`、
-`--output-root`、`--reuse`、`--stop-on-failure`、`--dry-run`、`--no-vm-monitor`、`--bench-core-bin`)。
+(`--config`、`--provider`、`--sweep-config`、`--ratios`、`--running-concurrency`、`--modes`、
+`--repeats`、`--test-duration`、`--multiplier`、`--shards`、`--failure-tolerance`、`--cooldown-sec`、
+`--cleanup-between-trials`、`--trial-timeout-sec`、`--output-root`、`--reuse`、`--stop-on-failure`、
+`--dry-run`、`--no-vm-monitor`、`--auto-compare`、`--bench-core-bin`)。
 
 ## 2. 写一个 sweep-config
 
@@ -45,23 +134,29 @@ oversub-bench --config config/common/replay.yaml --provider aenv --ratios 1,2,3 
 | 键 | 默认 | 含义 |
 |-----|------|------|
 | `base_config` | —(必填) | base replay 压力 profile;每 trial 深拷贝 |
-| `provider` | `aenv` | `{aenv, e2b, docker, fake}` |
+| `provider` | `aenv` | `{aenv, e2b, docker, cubesandbox, sandboxsched, fake}` |
 | `running_concurrency` | base `replay.running_concurrency` | 基线 N;lifecycle 时每 trial 放大到 k×N(全量并发),exec mode 保持 N(ratio 基准) |
 | `ratios` | `1,2,3` | k 值(list 或 `"1,2,3"`);`total_count = k×N` |
 | `modes` | `exec_ephemeral,lifecycle` | 要扫的 replay mode(每条曲线;默认 exec_ephemeral 纯 COW 在前,lifecycle 其次);driver 自动套用默认时 WARNING |
 | `multiplier` | `2` | per-sandbox 轨迹数 M(仅 exec_ephemeral + fixed;每沙箱跑满 M 条自停;不设 = 每沙箱 2 条;`--multiplier 0` 关闭 M,沿用 base 的 `benchmark_mode`(仅当 base 为 `round_robin`,如 `replay.yaml`/template,才是 round 模型)) |
 | `repeats` | `1` | 每 `(mode, ratio)` 重复次数(跨 repeat 取中位) |
-| `test_duration` | base `test.duration`(600) | 每 trial 硬上限(秒) |
+| `test_duration` | base `test.duration`(出厂配置是 3600) | 每 trial 硬上限(秒) |
 | `failure_tolerance` | `0.0` | trial 判 valid 允许的最大 `failure_rate` |
 | `cooldown_sec` | `30` | trial 间沉淀时间 |
 | `cleanup_between_trials` | `on` | 每 trial 前跑 `bench-core --cleanup` 拆残留 |
 | `trial_timeout_sec` | `21600`(6h) | 外层墙钟防御背板(防 hung kernel 卡死整个 sweep);`0` = 关 |
+| `shards` | `auto` | 每 trial 的 kernel 子进程数;`auto` = P=ratio(每进程约 N slot,即 1:1 已验证的负载)。仅无准入的模式(`exec_ephemeral` / `exec_only`)——`lifecycle` 会 WARNING 降为 1。见 §3 |
 | `output_root` | `results/oversub/oversub-N{N}-{ts}/` | 扫描输出目录 |
 | `reuse` | `false` | 跳过已 valid 的 `(mode, ratio, repeat)`(重启安全) |
 | `stop_on_failure` | `false` | 遇首个 invalid trial 即停 |
 | `no_vm_monitor` | `false` | 透传 `--no-vm-monitor` 给 bench-core |
 | `bench_core_bin` | `[bench-core]` | kernel 子进程命令(测试指向 stub) |
 | `auto_compare` | `true` | sweep 结束后自动对本 sweep 目录跑单 series 的 `oversub-compare`,产物在 `<output_root>/comparison/`(分位数退化 + 同轨迹跨 ratio 表);`--no-auto-compare` 关闭 |
+
+> **`sandboxsched` 暂不支持 `lifecycle` 模式。** provider 会在内核启动时否决显式的
+> `replay.mode=lifecycle`(pause/resume 尚未在真实 OpenSandbox 服务上验证通过),
+> 所以 `--provider sandboxsched` 的 lifecycle trial 会快速失败——请用
+> `--modes exec_only,exec_ephemeral` 扫描。
 
 ### 每 trial 的 config 覆盖
 
@@ -144,7 +239,7 @@ client-bound)。`shards` 把一个 trial 的 k×N slot 拆成 P 个 `bench-core`
 |-------|------|
 | `schema_version` | 契约版本(`2`);信息性字段——driver 直接读 throughput 字段、从不校验此值(用新 driver 重打分 schema-1 旧文件行为不变:同门槛、同字段) |
 | `replay_mode` / `provider` | 哪个 mode / 后端;区分曲线与后端 |
-| `started_at` / `completed_at`(+ `_epoch`) | 起止时间;epoch 用于与 vm_monitor 对齐 join |
+| `started_at` / `completed_at`(+ `_epoch`) | 起止时间;`*_at` 仅人读(本地偏移 ISO,可跨时区解析,但不要按字符串比较/排序),机器对齐请用 `_epoch` join vm_monitor |
 | `test_duration` / `wall_sec` | 配置上限 vs 实际墙钟;wall ≪ duration = 提前停/卡死 |
 | `total_count` / `running_concurrency` / `overcommit_ratio` | `total_count` = k×N;`running_concurrency` =实际并发数(lifecycle 全量为 k×N,exec mode 为 N);`overcommit_ratio` = total÷running(lifecycle 全量为 1.0,exec mode 为 k——扫描横轴 `ratio=k` 在 driver 列,见下) |
 | `throughput` | `total`(轨迹 attempt 数,schema 2:slot 跨 ephemeral create/kill 或 fixed multiplier 复用时按轨迹计数,不再按沙箱槽位)/ `succeeded`(跑完全部 step 的轨迹数)/ `failed`(= total − succeeded,恒 ≥ 0)/ `total_steps` / `steps_per_sec` / `tasks_per_sec`;非 M trial 的 valid 门槛读 `total`,M(multiplier)trial 读 `succeeded` |

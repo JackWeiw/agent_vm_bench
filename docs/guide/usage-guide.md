@@ -354,7 +354,7 @@ Collection Tools          →  resource_report.xlsx  →  batch_summary.xlsx
 └─ vm_monitor (built-in) → Summary sheet         →  vm_avg/max_cpu (2)
 ```
 
-For detailed metrics description, see [Metrics Reference](metrics-reference.md).
+For detailed metrics description, see [Metrics Reference](../dev/metrics-reference.md).
 
 ### vm_bench_lite.py - Benchmark
 

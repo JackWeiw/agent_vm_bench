@@ -138,7 +138,7 @@ numa_nodes: [0, 1]              # omit to auto-discover
 
 ## Log collection tools — exact invocations
 
-`LogCapture` ([vm_monitor/log_capture.py](../../vm_monitor/log_capture.py)) launches each tool as a subprocess (stdout+stderr → its log file). Duration `-d` and interval `-i` mirror vm_monitor's `-t` / `-i`.
+`LogCapture` ([vm_monitor/log_capture.py](../../vm_monitor/capture/log_capture.py)) launches each tool as a subprocess (stdout+stderr → its log file). Duration `-d` and interval `-i` mirror vm_monitor's `-t` / `-i`.
 
 | Tool | Command vm_monitor runs | Output log | xlsx sheet(s) |
 |------|-------------------------|------------|----------------|
@@ -296,4 +296,4 @@ monitor:
 | No VMs detected | Wrong `--vmm`, or VM processes not yet started (stress-sync mode still waiting) |
 | Disk I/O all zero | `--disks` filtered out physical devices, or no I/O during the window |
 
-For full metric definitions (every sheet's columns + `/proc`/`/sys` sources & formulas), see [Metrics Reference](metrics-reference.md).
+For full metric definitions (every sheet's columns + `/proc`/`/sys` sources & formulas), see [Metrics Reference](../dev/metrics-reference.md).

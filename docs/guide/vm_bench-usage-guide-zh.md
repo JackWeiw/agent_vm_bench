@@ -504,8 +504,8 @@ python -c "from vm_bench import Config, VMManager; print('OK')"
 
 ## 相关文档
 
-- [配置参考](config/openstack/vm_bench.yaml)
-- [测试套件](vm_bench/tests/)
+- [配置参考](../../config/openstack/vm_bench.yaml)
+- [测试套件](../../vm_bench/tests/)
 - [原使用指南](usage-guide.md)（旧版脚本）
 
 ---
