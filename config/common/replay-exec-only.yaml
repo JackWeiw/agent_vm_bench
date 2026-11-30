@@ -57,6 +57,8 @@ aenv:
   # Kunpeng CL), round-robin by sandbox index. Needs root on the AENV host.
   # Full docs (granularity, fallback arithmetic): config/common/replay.yaml.
   ccl_bind: false              # <- the on/off switch
+  # ccl_granularity: numa      # one NUMA node per sandbox, round-robin
+  # ccl_cpuset_root: /sys/fs/cgroup/cpuset/aenv   # CPU+memory bind via cpuset v1
   env:
     E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
     E2B_API_KEY: "your_e2b_api_key_here"

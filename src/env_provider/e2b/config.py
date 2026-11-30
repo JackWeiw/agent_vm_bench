@@ -187,6 +187,17 @@ class Config:
     ccl_granularity: str = "auto"
     ccl_total_count: int = 24
     ccl_vcpus_per_ccl: int = 16
+    # Optional cgroup-v1 cpuset root (e.g. /sys/fs/cgroup/cpuset/aenv) for
+    # full per-sandbox NUMA binding: ccl_bind then moves each firecracker into
+    # ``<root>/numa<N>`` (cpuset.cpus = the node's CPUs, cpuset.mems = the node,
+    # cpuset.memory_migrate = 1) instead of only setting CPU affinity, so guest
+    # RAM -- including pages faulted before the bind -- lives on the sandbox's
+    # node too. ccl_granularity is ignored in this mode (a memory bind is
+    # node-granular; sub-node domains would share one child and re-confine each
+    # other). The deployment is expected to start the AENV server inside
+    # ``<root>`` (cpuset.cpus/mems = the whole allowed set); this caps the
+    # round-robin to that set even when it was not. Empty -> affinity-only.
+    ccl_cpuset_root: str | None = None
 
     # AENV snapshot dir override. When set, the AenvProvider stats
     # ``<snapshot_dir>/<sandbox_id>/`` for per-pause overlaybd snapshot sizes.
@@ -249,6 +260,7 @@ class Config:
             ccl_granularity=str(backend.get("ccl_granularity") or "auto").lower(),
             ccl_total_count=backend.get("ccl_total_count", 24),
             ccl_vcpus_per_ccl=backend.get("ccl_vcpus_per_ccl", 16),
+            ccl_cpuset_root=backend.get("ccl_cpuset_root") or None,
         )
 
     def setup_e2b_env(self) -> None:
