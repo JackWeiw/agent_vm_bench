@@ -73,7 +73,7 @@ Post: agent-browser close --all (close browser session when test ends)
 
 ### 1. Prepare Docker Image
 
-Reference [dockerfile_build/browser](../dockerfile_build/browser/README.md) to build image, ensure agent-browser is installed:
+Reference [dockerfile_build/browser](../../dockerfile_build/browser/README.md) to build image, ensure agent-browser is installed:
 
 ```bash
 cd dockerfile_build/browser
@@ -298,5 +298,5 @@ When using the same configuration (container count, CPU/Memory, test duration) o
 ## Related Documentation
 
 - [E2B Bench Usage Guide](e2b-bench-usage.md) - E2B sandbox performance testing
-- [Dockerfile Build Guide](../dockerfile_build/browser/README.md) - Docker image build
+- [Dockerfile Build Guide](../../dockerfile_build/browser/README.md) - Docker image build
 - [agent-browser Official Docs](https://github.com/nickfla1/agent-browser) - agent-browser CLI reference

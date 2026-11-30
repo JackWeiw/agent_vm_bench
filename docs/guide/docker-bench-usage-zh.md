@@ -73,7 +73,7 @@ Step 4: agent-browser screenshot
 
 ### 1. 准备 Docker 镜像
 
-参考 [dockerfile_build/browser](../dockerfile_build/browser/README.md) 制作镜像，确保已安装 agent-browser：
+参考 [dockerfile_build/browser](../../dockerfile_build/browser/README.md) 制作镜像，确保已安装 agent-browser：
 
 ```bash
 cd dockerfile_build/browser
@@ -445,5 +445,5 @@ browser:
 ## 相关文档
 
 - [E2B Bench 使用指南](e2b-bench-usage-zh.md) - E2B 沙箱性能测试
-- [设计文档](../dockerfile_build/browser/README.md) - Docker 镜像构建
+- [设计文档](../../dockerfile_build/browser/README.md) - Docker 镜像构建
 - [agent-browser 官方文档](https://github.com/nickfla1/agent-browser) - agent-browser CLI 参考

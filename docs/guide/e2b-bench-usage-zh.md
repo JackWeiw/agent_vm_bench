@@ -993,5 +993,5 @@ PENDING → CREATING → CREATED → PORT_READY → (ACTIVE) → KILLED
 ## 相关文档
 
 - [E2B Bench Usage (EN)](e2b-bench-usage.md)
-- [指标参考](metrics-reference.md) - 50+指标说明
+- [指标参考](../dev/metrics-reference.md) - 50+指标说明
 - [vm_monitor使用指南](usage-guide.md) - vm_monitor工具配置

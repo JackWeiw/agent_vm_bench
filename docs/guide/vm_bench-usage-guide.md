@@ -504,6 +504,6 @@ python -c "from vm_bench import Config, VMManager; print('OK')"
 
 ## See Also
 
-- [Configuration Reference](config/openstack/vm_bench.yaml)
-- [Test Suite](vm_bench/tests/)
+- [Configuration Reference](../../config/openstack/vm_bench.yaml)
+- [Test Suite](../../vm_bench/tests/)
 - [Original Usage Guide](usage-guide.md) (for legacy scripts)
