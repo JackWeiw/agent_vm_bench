@@ -149,6 +149,8 @@ The ledger is written even for invalid trials, so a partially torn-down run stil
   capability-matrix.json     # operation -> supported + semantics (from class metadata)
   trials.csv                 # one row per trial (per repeat)
   suite-summary.csv          # median across repeats per (operation, profile, concurrency)
+  sandboxes.csv              # one row per sandbox across the whole run (see below)
+  sandbox-stats.csv          # one row per trial: create/usable/alive percentiles as columns
   multi_image.csv            # cold (wave 0) / warm (wave >= 1) detail
   report.txt                 # human summary + risk flags
   <operation>/<profile>/c<C>/r<R>/repeat-NN/
@@ -158,6 +160,13 @@ The ledger is written even for invalid trials, so a partially torn-down run stil
     summary.json             # trial aggregates (incl. scoped_cleanup / leak_risk)
     sandbox-lifetimes.jsonl  # per-sandbox execution window
 ```
+
+### The per-sandbox tables
+
+`trial.json`/`sandbox-lifetimes.jsonl`/`summary.json` are per-trial; two run-level tables make "what did each sandbox do" a plain CSV read, no jsonl joins:
+
+- **`sandboxes.csv`** — one row per sandbox across all trials: `sandbox_id`, `origin` (request/prepare/verify), `image`/`replica`/`wave`/`cold_warm`, `created_at`/`killed_at`, **`alive_sec`** (creation → kill, the sandbox's total execution time), **`create_sec`** (the sandbox's creation API call — empty for prepare-sourced sandboxes, which are created untimed before the window), **`usable_sec`** (creation → first probe success), probe counts, and `kill_status` (`ok`/`error`/`open`). Filter by `operation`, `profile`, `concurrency`, `cold_warm`, `kill_status` — whatever the question is.
+- **`sandbox-stats.csv`** — one row per trial with all three calibers flattened as columns, each with `min/p50/p90/p95/p99/avg/max`: `create_sec_*` (creation latency), `usable_sec_*` (creation → usable), `alive_sec_*` (total sandbox lifetime). This is the table to open when the question is "what is the p99 of creation time at concurrency 100".
 
 Exit codes: `0` every trial valid, `1` the run completed but at least one trial is invalid (see `trials.csv` / `report.txt`), `2` configuration/preflight error.
 

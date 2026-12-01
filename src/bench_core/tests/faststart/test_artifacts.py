@@ -128,3 +128,90 @@ def test_report_flags_risky_trials(tmp_path):
     write_report(tmp_path / "report.txt", [summary], {"create": {"supported": True}})
     text = (tmp_path / "report.txt").read_text(encoding="utf-8")
     assert "verification_failed" in text
+
+
+# ------------------------------------------------------------------ per-sandbox tables
+def test_sandbox_rows_join_the_creating_call(tmp_path):
+    import json as jsonlib
+
+    from bench_core.faststart.artifacts import sandbox_rows_for_trial, write_sandboxes_csv
+
+    lifetimes = [
+        {
+            "sandbox_id": "fake-0",
+            "origin": "request",
+            "created_at": "t0",
+            "killed_at": "t1",
+            "alive_sec": 1.5,
+            "kill_status": "ok",
+        },
+        {
+            "sandbox_id": "fake-src",
+            "origin": "prepare",
+            "created_at": "t-1",
+            "killed_at": "t1",
+            "alive_sec": 9.0,
+            "kill_status": "ok",
+        },
+    ]
+    ops = [
+        {
+            "operation": "create",
+            "sandbox_id": "fake-0",
+            "api_sec": 0.42,
+            "usable_sec": 0.77,
+            "probe_count": 3,
+            "probe_sec": 0.02,
+            "status": "ok",
+            "image": None,
+            "replica": None,
+            "wave": 0,
+        },
+    ]
+    (tmp_path / "sandbox-lifetimes.jsonl").write_text(
+        "".join(jsonlib.dumps(e) + "\n" for e in lifetimes), encoding="utf-8"
+    )
+    (tmp_path / "ops.jsonl").write_text("".join(jsonlib.dumps(r) + "\n" for r in ops), encoding="utf-8")
+    rows = sandbox_rows_for_trial(
+        tmp_path, run_id="run-1", trial_id="tid", operation="create", profile="s1", concurrency=1, repeat=0
+    )
+    assert len(rows) == 2
+    by_id = {row["sandbox_id"]: row for row in rows}
+    created = by_id["fake-0"]
+    assert created["create_sec"] == 0.42
+    assert created["usable_sec"] == 0.77
+    assert created["alive_sec"] == 1.5
+    assert created["cold_warm"] == "cold"  # wave 0
+    # prepare-sourced sandbox: creation was untimed -> empty timing columns.
+    source = by_id["fake-src"]
+    assert source["create_sec"] is None
+    assert source["alive_sec"] == 9.0
+    write_sandboxes_csv(tmp_path / "sandboxes.csv", rows)
+    assert "fake-0" in (tmp_path / "sandboxes.csv").read_text(encoding="utf-8")
+
+
+def test_sandbox_stats_flatten_percentiles():
+    from bench_core.faststart.artifacts import sandbox_stats_rows
+
+    summary = {
+        "operation": "create",
+        "profile": "s1",
+        "concurrency": 4,
+        "repeat": 0,
+        "sandbox_count": 4,
+        "api_sec": {"min": 0.1, "p50": 0.2, "p90": 0.3, "p95": 0.35, "p99": 0.4, "avg": 0.22, "max": 0.4},
+        "usable_sec": {"p50": 0.5, "p99": 0.9},
+        "sandbox_alive_sec": {"p50": 1.0, "p99": 2.0},
+    }
+    rows = sandbox_stats_rows([summary])
+    row = rows[0]
+    assert row["create_sec_p50"] == 0.2
+    assert row["create_sec_p99"] == 0.4
+    assert row["usable_sec_p50"] == 0.5
+    assert row["alive_sec_p99"] == 2.0
+    assert row["sandbox_count"] == 4
+    # Missing percentile dicts flatten to None cells, not crashes.
+    empty = sandbox_stats_rows([{"operation": "x", "profile": "", "concurrency": 1, "repeat": 0, "sandbox_count": 0}])[
+        0
+    ]
+    assert empty["create_sec_p50"] is None

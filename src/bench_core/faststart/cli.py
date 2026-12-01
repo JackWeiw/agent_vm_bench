@@ -20,9 +20,13 @@ from pathlib import Path
 
 from bench_core.faststart.artifacts import (
     aggregate_trials,
+    sandbox_rows_for_trial,
+    sandbox_stats_rows,
     write_capability_matrix,
     write_multi_image_csv,
     write_report,
+    write_sandboxes_csv,
+    write_sandbox_stats_csv,
     write_trial_artifacts,
     write_trials_csv,
 )
@@ -328,6 +332,7 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
     run_id = out.name
     summaries: list[dict] = []
     multi_rows: list[dict] = []
+    sandbox_rows: list[dict] = []
     for index, trial in enumerate(plan, 1):
         trial_id = f"{trial.operation}-{trial.profile}-c{trial.concurrency}-r{trial.requests}-rep{trial.repeat}"
         trial_dir = (
@@ -378,10 +383,28 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
         summaries.append(summary)
         if trial.operation == "multi_image" and (trial_dir / "ops.jsonl").exists():
             multi_rows.extend(_multi_rows_from_ops(trial_dir))
+        if (trial_dir / "sandbox-lifetimes.jsonl").exists():
+            sandbox_rows.extend(
+                sandbox_rows_for_trial(
+                    trial_dir,
+                    run_id=run_id,
+                    trial_id=trial_id,
+                    operation=trial.operation,
+                    profile=trial.profile,
+                    concurrency=trial.concurrency,
+                    repeat=trial.repeat,
+                )
+            )
     write_trials_csv(out / "trials.csv", summaries)
     _write_suite_summary_csv(out / "suite-summary.csv", _suite_summary_rows(summaries))
     if multi_rows:
         write_multi_image_csv(out / "multi_image.csv", multi_rows)
+    if sandbox_rows:
+        # One row per sandbox across the whole run (creation time / usable
+        # time / total lifetime joined into one flat table).
+        write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
+    if summaries:
+        write_sandbox_stats_csv(out / "sandbox-stats.csv", sandbox_stats_rows(summaries))
     write_report(out / "report.txt", summaries, _capability_matrix(suite, plan))
     logger.info("estimate was: %s", estimate)
     failed_trials = sum(1 for s in summaries if not s.get("valid"))

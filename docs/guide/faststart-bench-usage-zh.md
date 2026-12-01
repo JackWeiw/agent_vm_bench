@@ -149,6 +149,8 @@ trial 创建的每个沙箱在创建时打点、销毁时闭合——由 verbs �
   capability-matrix.json     # operation -> supported + 语义（来自类元数据）
   trials.csv                 # 每 trial（每 repeat）一行
   suite-summary.csv          # (operation, profile, concurrency) 维度对 repeats 取中位数
+  sandboxes.csv              # 全 run 每个沙箱一行（见下）
+  sandbox-stats.csv          # 每 trial 一行：create/usable/alive 百分位平铺成列
   multi_image.csv            # cold（wave 0）/ warm（wave >= 1）明细
   report.txt                 # 人读摘要 + 风险标记
   <operation>/<profile>/c<C>/r<R>/repeat-NN/
@@ -158,6 +160,13 @@ trial 创建的每个沙箱在创建时打点、销毁时闭合——由 verbs �
     summary.json             # trial 聚合（含 scoped_cleanup / leak_risk）
     sandbox-lifetimes.jsonl  # 每沙箱执行窗口
 ```
+
+### 每沙箱两张表
+
+trial 级文件之外，run 级还有两张表，"每个沙箱干了什么"直接读 CSV，不用手工 join jsonl：
+
+- **`sandboxes.csv`**——全 run 每个沙箱一行：`sandbox_id`、`origin`（request/prepare/verify）、`image`/`replica`/`wave`/`cold_warm`、`created_at`/`killed_at`、**`alive_sec`**（创建→销毁，沙箱总存活时间）、**`create_sec`**（该沙箱的创建 API 耗时——prepare 来源的沙箱在计时窗口前创建、不计时，此列为空）、**`usable_sec`**（创建→首次探测成功）、探测次数与 `kill_status`（`ok`/`error`/`open`）。按 `operation`、`profile`、`concurrency`、`cold_warm`、`kill_status` 随便筛。
+- **`sandbox-stats.csv`**——每 trial 一行，三套口径全部平铺成列，各带 `min/p50/p90/p95/p99/avg/max`：`create_sec_*`（创建时延）、`usable_sec_*`（创建→可用）、`alive_sec_*`（沙箱总存活）。想问"并发 100 时创建时间的 p99 是多少"，打开这张表就有。
 
 退出码：`0` 全部 trial 有效；`1` run 完成但有 trial 无效（见 `trials.csv` / `report.txt`）；`2` 配置/预检错误。
 
