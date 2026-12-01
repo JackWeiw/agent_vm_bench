@@ -139,25 +139,27 @@ trial 创建的每个沙箱在创建时打点、销毁时闭合——由 verbs �
 - `summary.json` 聚合为 `sandbox_count` 与 `sandbox_alive_sec` 百分位。
 - `ops.jsonl` 每行带 `sandbox_id`，任意单次调用时延都能与该沙箱的生命周期 join。
 
-台账对无效 trial 也会落盘：部分回收的 run 也能对它创建过的每个沙箱对账。
+台账对无效 trial 也会落盘：部分回收的 run 也能对它创建过的每个沙箱对账——teardown 超时放弃的沙箱以 `kill_status: "open"`、`alive_sec`/`killed_at` 为 null 的形式补记，不会从产物里凭空消失。
 
 ## 产物目录
 
 ```
 <output-root>/
-  plan.json                  # 展开后的 trial 列表
+  plan.json                  # 展开后的 trial 列表（跳过不支持操作之后的实际执行集）
   capability-matrix.json     # operation -> supported + 语义（来自类元数据）
   trials.csv                 # 每 trial（每 repeat）一行
   suite-summary.csv          # (operation, profile, concurrency) 维度对 repeats 取中位数
   multi_image.csv            # cold（wave 0）/ warm（wave >= 1）明细
   report.txt                 # 人读摘要 + 风险标记
   <operation>/<profile>/c<C>/r<R>/repeat-NN/
-    trial.json               # 完全解析后的 trial（子进程输入）
-    driver.log               # 子进程 stdout+stderr（process 隔离）
+    trial.json               # 完全解析后的 trial（仅 process 隔离的 trial 有）
+    driver.log               # 子进程 stdout+stderr（仅 process 隔离的 trial 有）
     ops.jsonl                # 每次计时调用一行——唯一真相源
-    summary.json             # trial 聚合
+    summary.json             # trial 聚合（含 scoped_cleanup / leak_risk）
     sandbox-lifetimes.jsonl  # 每沙箱执行窗口
 ```
+
+退出码：`0` 全部 trial 有效；`1` run 完成但有 trial 无效（见 `trials.csv` / `report.txt`）；`2` 配置/预检错误。
 
 ## 能力矩阵与各 provider 支持（v1 交付态）
 
@@ -183,7 +185,9 @@ trial 创建的每个沙箱在创建时打点、销毁时闭合——由 verbs �
 
 ## 正确性校验（opt-in）
 
-`verify: none | sample | all`——默认 `none`。`sample` 抽查 N 条（默认 3），`all` 全查。marker 在 prepare 阶段写入（不计时）：`sh -c 'printf <token> > /tmp/faststart-marker'`；校验在产物沙箱里 `cat` 回读——"恢复"却不带文件系统状态的后端会挂校验，这正是目的。`strict: true`（默认）时校验失败判 trial 无效；`strict: false` 只报告。校验是额外负载（snapshot 的校验会恢复 checkpoint）——`verify: all` 与 `verify: none` 的 run 不能当作同一实验对比；mode 记在每份 summary 里。
+`verify: none | sample | all`——默认 `none`。`sample` 抽查 N 条（默认 3），`all` 全查。marker 在 prepare 阶段写入（不计时）：`sh -c 'printf <token> > /tmp/faststart-marker'`；校验在产物沙箱里 `cat` 回读——"恢复"却不带文件系统状态的后端会挂校验，这正是目的。`strict: true`（默认）时校验失败判 trial 无效；`strict: false` 只报告。
+
+校验需要产物活着：对校验目标即产物的操作（snapshot / restore / clone），开启 `verify` 会在该 trial 内**抑制逐请求 recycle**——产物存活到校验结束，由 teardown 统一回收。因此 verify 的 run 与 `verify: none` 的 run 永远不可作 dispose 对比（mode 记在每份 summary 里）。`pause` 的校验会 resume 被暂停的源；`resume`/`rollback` 校验的是源本身，不受影响。
 
 ## 接入新后端 / 新操作
 

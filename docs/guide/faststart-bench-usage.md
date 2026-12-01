@@ -139,25 +139,27 @@ Every sandbox a trial creates is stamped at creation and closed at kill — by t
 - `summary.json` aggregates them as `sandbox_count` and `sandbox_alive_sec` percentiles.
 - `ops.jsonl` rows carry `sandbox_id` so any per-call latency can be joined to that sandbox's lifetime.
 
-The ledger is written even for invalid trials, so a partially torn-down run still accounts for every sandbox it created.
+The ledger is written even for invalid trials, so a partially torn-down run still accounts for every sandbox it created: a sandbox teardown could not kill (abandoned on the teardown timeout) is flushed with `kill_status: "open"` and `null` `alive_sec`/`killed_at` instead of silently disappearing.
 
 ## Artifacts layout
 
 ```
 <output-root>/
-  plan.json                  # the expanded trial list
+  plan.json                  # the expanded trial list (what actually runs, post-skip-filter)
   capability-matrix.json     # operation -> supported + semantics (from class metadata)
   trials.csv                 # one row per trial (per repeat)
   suite-summary.csv          # median across repeats per (operation, profile, concurrency)
   multi_image.csv            # cold (wave 0) / warm (wave >= 1) detail
   report.txt                 # human summary + risk flags
   <operation>/<profile>/c<C>/r<R>/repeat-NN/
-    trial.json               # the fully-resolved trial (child input)
-    driver.log               # child stderr+stdout (process isolation)
+    trial.json               # the fully-resolved trial (process-isolated trials only)
+    driver.log               # child stderr+stdout (process-isolated trials only)
     ops.jsonl                # one row per timed call -- the truth source
-    summary.json             # trial aggregates
+    summary.json             # trial aggregates (incl. scoped_cleanup / leak_risk)
     sandbox-lifetimes.jsonl  # per-sandbox execution window
 ```
+
+Exit codes: `0` every trial valid, `1` the run completed but at least one trial is invalid (see `trials.csv` / `report.txt`), `2` configuration/preflight error.
 
 ## Capability matrix & provider support (v1, as shipped)
 
@@ -183,7 +185,9 @@ Semantics metadata (`snapshot_kind`, `restore_kind`, `clone_kind`, `pause_kind`)
 
 ## Verification (opt-in)
 
-`verify: none | sample | all` — default `none`. `sample` checks N results (default 3), `all` checks every result. The marker is written during prepare (untimed): `sh -c 'printf <token> > /tmp/faststart-marker'`; a check `cat`s it back inside the produced sandbox — a backend that "restores" without carrying filesystem state fails the check, which is the point. With `strict: true` (default) a failed check invalidates the trial; with `strict: false` it only reports. Verification is extra load (snapshot's check restores checkpoints) — never compare `verify: all` runs against `verify: none` runs as the same experiment; the mode is recorded in every summary.
+`verify: none | sample | all` — default `none`. `sample` checks N results (default 3), `all` checks every result. The marker is written during prepare (untimed): `sh -c 'printf <token> > /tmp/faststart-marker'`; a check `cat`s it back inside the produced sandbox — a backend that "restores" without carrying filesystem state fails the check, which is the point. With `strict: true` (default) a failed check invalidates the trial; with `strict: false` it only reports.
+
+Verification needs the product alive: for the operations whose check targets the product (snapshot / restore / clone), enabling `verify` **suppresses the per-request recycle** for that trial — products survive until the checks run and teardown reaps them afterwards. Verify runs are therefore never dispose-comparable to `verify: none` runs (the mode is recorded in every summary). `pause`'s check resumes the paused source; `resume`/`rollback` check the source itself, which verification does not disturb.
 
 ## Adding a backend / an operation
 
