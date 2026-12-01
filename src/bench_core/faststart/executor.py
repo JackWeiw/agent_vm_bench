@@ -198,10 +198,10 @@ def _classify_error(exc: Exception) -> Status:
     return Status.SERVER
 
 
-def _error_result(op: Op, req: OpRequest, wl: Workload, t0: float, exc: Exception) -> OpResult:
+def _error_result(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, t0: float, exc: Exception) -> OpResult:
     return OpResult(
         operation=op.name,
-        profile="",
+        profile=verbs.profile.label,
         concurrency=wl.concurrency,
         request=req.index,
         slot=req.slot,
@@ -263,7 +263,7 @@ def _apply(
         result = _invoke(op, req, wl, verbs, pool)
     except Exception as exc:  # noqa: BLE001 -- one failure must not abort the trial
         logger.warning("[%s] request %d failed: %s: %s", op.name, req.index, type(exc).__name__, str(exc)[:120])
-        return _error_result(op, req, wl, t0, exc)
+        return _error_result(op, req, wl, verbs, t0, exc)
     result.image = req.image
     result.replica = req.replica
     result.wave = req.wave

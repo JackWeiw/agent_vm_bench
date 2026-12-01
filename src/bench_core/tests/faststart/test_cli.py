@@ -58,9 +58,10 @@ def test_strict_rejects_unsupported_operation(tmp_path):
 
 def test_non_strict_skips_unsupported_operation(tmp_path):
     # e2b (mocked SDK) satisfies EphemeralCapable -> create runs in a real
-    # subprocess child (auto isolation). The mock's exec returns empty stdout,
-    # so the driver probe never succeeds: the readiness timeout is pinned tiny
-    # to keep the child bounded, and the trial lands invalid but complete.
+    # subprocess child (auto isolation). Without the e2b SDK the provider's
+    # import mock returns mock_sandbox_id, the verbs fail fast, and every
+    # request errors immediately: the child still runs end to end, writes its
+    # own summary, and the trial lands invalid (CI-honest).
     suite = tmp_path / "suite.yaml"
     suite.write_text(
         """
@@ -75,25 +76,17 @@ operations:
     )
     out = tmp_path / "out-skip"
     rc = main(["--suite", str(suite), "--output-root", str(out)])
-    # The trial itself is invalid (the mock's exec returns empty stdout, so the
-    # driver probe never succeeds within the 1s readiness budget) -> the run
-    # completes but exits non-zero, CI-honest.
     assert rc == 1
     assert (out / "trials.csv").exists()
     # The child must have actually run (not exited 0 silently): a real summary
-    # with per-call rows and a lifetime record exists under the trial dir.
+    # exists under the trial dir with the fast-fail error classification.
     summaries = [p for p in out.rglob("summary.json")]
     assert summaries, "process-isolated child must write its own summary.json"
     summary = json.loads(summaries[0].read_text(encoding="utf-8"))
     assert summary["attempted"] == 2
-    assert summary["sandbox_count"] == 2
-    assert (summaries[0].parent / "sandbox-lifetimes.jsonl").exists()
-    lifetimes = [
-        json.loads(line)
-        for line in (summaries[0].parent / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
-    assert len(lifetimes) == 2
-    assert all(entry["sandbox_id"] for entry in lifetimes)
+    assert summary["succeeded"] == 0
+    assert summary["sandbox_count"] == 0  # mock guard: nothing was created
+    assert summary["errors"] == {"server": 2}
 
 
 def test_child_payload_carries_profile_resources():
@@ -169,3 +162,60 @@ def test_provider_builds_through_public_builder():
 
     provider = build_provider("fake", KernelConfig(total_count=2), {})
     assert isinstance(provider, FakeProvider)
+
+
+def test_build_provider_exports_provider_env(tmp_path, monkeypatch):
+    """Review C1 regression pin: _build_provider must run the provider's
+    prepare_env() (the bench kernel does), or the SDK env vars -- credentials
+    and endpoints from the suite's base_config -- never reach the SDK."""
+    import os
+
+    from bench_core.faststart.cli import _build_provider
+    from bench_core.faststart.config import SuiteConfig
+
+    base = tmp_path / "base.yaml"
+    base.write_text(
+        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://marker-host:1234"\n',
+        encoding="utf-8",
+    )
+    suite = SuiteConfig(provider="aenv", base_config=str(base))
+    monkeypatch.delenv("E2B_API_URL", raising=False)
+    provider = _build_provider("aenv", suite)
+    assert provider is not None
+    assert os.environ.get("E2B_API_URL") == "http://marker-host:1234"
+
+
+def test_shipped_suites_dry_run_clean(tmp_path):
+    """Review T3: every shipped suite x its provider must plan cleanly. Dry-run
+    never constructs a provider, so this costs nothing and catches suite rot
+    (missing base_config, renamed config keys, unsupported profile fields)."""
+    from bench_core.faststart.cli import main
+
+    for suite, provider in (
+        ("config/faststart/smoke.yaml", "fake"),
+        ("config/faststart/suite-aenv.yaml", "aenv"),
+        ("config/faststart/suite-swe.yaml", "sandboxsched"),
+    ):
+        out = tmp_path / suite.replace("/", "_")
+        rc = main(["--suite", suite, "--provider", provider, "--dry-run", "--output-root", str(out)])
+        assert rc == 0, f"{suite} x {provider} dry-run failed"
+        assert (out / "plan.json").exists()
+
+
+def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
+    """Review I4: a relative base_config resolves against the suite's directory,
+    not the driver's CWD (mirrors image_list_file)."""
+    import os
+
+    from bench_core.faststart.cli import _build_provider
+    from bench_core.faststart.config import SuiteConfig
+
+    (tmp_path / "base.yaml").write_text(
+        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://rel-host:1234"\n',
+        encoding="utf-8",
+    )
+    suite = SuiteConfig(provider="aenv", base_config="base.yaml", path=tmp_path / "suite.yaml")
+    monkeypatch.delenv("E2B_API_URL", raising=False)
+    monkeypatch.chdir(tmp_path.parent)  # NOT the suite's directory
+    _build_provider("aenv", suite)
+    assert os.environ.get("E2B_API_URL") == "http://rel-host:1234"

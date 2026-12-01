@@ -113,7 +113,10 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
+                [--log-level {debug,info,warning}]
 ```
+
+> `config/faststart/smoke.yaml` is the **Tier-0 fake suite** (its profile names and image lists are fake). Real runs need a provider-specific suite: `suite-aenv.yaml` (the AENV backend on this host) or `suite-swe.yaml` (the full sweep shape).
 
 - `--estimate` / `--dry-run` **never construct a provider**: capabilities come from class attributes (`issubclass` on the class), so a dry run needs no SDK and no credentials.
 - `--verify-stateful` bumps the default `verify` of every operation that has a verify check to `sample` (explicit `verify:` in the suite wins).
@@ -197,6 +200,16 @@ Semantics metadata (`snapshot_kind`, `restore_kind`, `clone_kind`, `pause_kind`)
 `verify: none | sample | all` — default `none`. `sample` checks N results (default 3), `all` checks every result. The marker is written during prepare (untimed): `sh -c 'printf <token> > /tmp/faststart-marker'`; a check `cat`s it back inside the produced sandbox — a backend that "restores" without carrying filesystem state fails the check, which is the point. With `strict: true` (default) a failed check invalidates the trial; with `strict: false` it only reports.
 
 Verification needs the product alive: for the operations whose check targets the product (snapshot / restore / clone), enabling `verify` **suppresses the per-request recycle** for that trial — products survive until the checks run and teardown reaps them afterwards. Verify runs are therefore never dispose-comparable to `verify: none` runs (the mode is recorded in every summary). `pause`'s check resumes the paused source; `resume`/`rollback` check the source itself, which verification does not disturb.
+
+## Running against real providers
+
+A suite's `base_config` (resolved relative to the suite file) carries the provider block; the driver calls the provider's `prepare_env()` before any SDK use, so credentials and endpoints flow exactly as they do for `bench-core`:
+
+- **aenv** (the AENV server on this host, `:8000`): the block's `E2B_API_URL` is the control plane and `E2B_SANDBOX_URL` the data plane (envd proxy) — both must point at the server. Credentials: put the real key in `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped `your_e2b_api_key_here` placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo. The driver's readiness probe is `exec`-based, so the SDK must reach the envd proxy or every probe times out.
+- **SDK versions are pinned** (`pyproject.toml`): `e2b==2.46.0` (2.47+ changed the `Sandbox.create` shape and gets 405s from AENV), `opensandbox==1.2.0`. The interpreter running `faststart-bench` needs the selected provider's SDK — if it is missing, the provider silently falls back to its import mock and faststart **fails fast** with `mock sandbox id ... install 'e2b==2.46.0'` instead of measuring garbage.
+- **sandboxsched**: `domain: "<host>:<port>"` (default `localhost:8080` — set it to a reachable OpenSandbox server or every connection fails), `sandbox_group` is REQUIRED, auth via `OPEN_SANDBOX_API_KEY` in the shell or `api_key:` in the block; profiles must be real OpenSandbox image refs.
+- **docker**: needs the image locally (`fetch-image` pipeline); profile field is `image`.
+- Quick real-backend check: `faststart-bench --suite config/faststart/suite-aenv.yaml` — 4 trials (create ×2 scales, pause, resume) with small timeouts; read `sandboxes.csv` for the per-sandbox creation times.
 
 ## Adding a backend / an operation
 

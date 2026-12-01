@@ -113,7 +113,10 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
+                [--log-level {debug,info,warning}]
 ```
+
+> `config/faststart/smoke.yaml` 是 **Tier-0 fake 套件**（里面的 profile 名和镜像清单都是假的）。真实测试要用对应 provider 的套件：`suite-aenv.yaml`（本机 AENV 后端）或 `suite-swe.yaml`（全量扫描形态）。
 
 - `--estimate` / `--dry-run` **绝不构造 provider**：能力全部来自类属性（对类做 `issubclass`），所以 dry-run 不需要 SDK 也不需要凭据。
 - `--verify-stateful` 把所有带 verify check 的操作的默认 `verify` 提升为 `sample`（suite 里显式写的 `verify:` 优先）。
@@ -197,6 +200,16 @@ trial 级文件之外，run 级还有两张表，"每个沙箱干了什么"直�
 `verify: none | sample | all`——默认 `none`。`sample` 抽查 N 条（默认 3），`all` 全查。marker 在 prepare 阶段写入（不计时）：`sh -c 'printf <token> > /tmp/faststart-marker'`；校验在产物沙箱里 `cat` 回读——"恢复"却不带文件系统状态的后端会挂校验，这正是目的。`strict: true`（默认）时校验失败判 trial 无效；`strict: false` 只报告。
 
 校验需要产物活着：对校验目标即产物的操作（snapshot / restore / clone），开启 `verify` 会在该 trial 内**抑制逐请求 recycle**——产物存活到校验结束，由 teardown 统一回收。因此 verify 的 run 与 `verify: none` 的 run 永远不可作 dispose 对比（mode 记在每份 summary 里）。`pause` 的校验会 resume 被暂停的源；`resume`/`rollback` 校验的是源本身，不受影响。
+
+## 对接真实后端
+
+套件的 `base_config`（相对 suite 文件解析）携带 provider 块；驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`，凭证与端点的流转和 `bench-core` 完全一致：
+
+- **aenv**（本机 AENV 服务，`:8000`）：块里的 `E2B_API_URL` 是控制面、`E2B_SANDBOX_URL` 是数据面（envd 代理），两者都要指向服务。凭证：真实 key 放 `~/.e2b/config.json`（`{"teamApiKey": "e2b_..."}`）或直接填 `E2B_API_KEY`；出厂占位符会被视为未设置并回退到该文件，真实凭证不会进仓库。驱动探测走 `exec`，SDK 必须能连到 envd 代理，否则探测全部超时。
+- **SDK 版本是钉死的**（`pyproject.toml`）：`e2b==2.46.0`（2.47+ 改了 `Sandbox.create` 形状、对 AENV 会 405）、`opensandbox==1.2.0`。运行 `faststart-bench` 的解释器必须装有所选 provider 的 SDK——缺了的话 provider 会静默回退到内置 mock，faststart 会**快速失败**并提示 `mock sandbox id ... install 'e2b==2.46.0'`，而不是测出垃圾数据。
+- **sandboxsched**：`domain: "<host>:<port>"`（默认 `localhost:8080`——必须指向可达的 OpenSandbox 服务，否则连接全挂）、`sandbox_group` 必填、鉴权用 shell 的 `OPEN_SANDBOX_API_KEY` 或块内 `api_key:`；profiles 必须是真实的 OpenSandbox 镜像引用。
+- **docker**：需要本地有所配镜像（fetch-image 流水线）；profile 字段是 `image`。
+- 快速真机验证：`faststart-bench --suite config/faststart/suite-aenv.yaml` —— 4 个 trial（create 两档并发 + pause + resume），超时收得很小；每个沙箱的真实创建时间看 `sandboxes.csv`。
 
 ## 接入新后端 / 新操作
 

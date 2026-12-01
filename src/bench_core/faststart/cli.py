@@ -138,8 +138,18 @@ def _build_provider(name: str, suite):
     # workflow-driven readiness probe ever runs.
     raw = {}
     if suite.base_config:
-        raw = yaml.safe_load(Path(suite.base_config).read_text(encoding="utf-8")) or {}
-    return build_provider(name, cfg, raw)
+        base = Path(suite.base_config)
+        if not base.exists() and suite.path is not None:
+            # Relative base_config resolves against the suite's directory
+            # (mirrors _load_images), not the driver's CWD.
+            base = suite.path.parent / suite.base_config
+        raw = yaml.safe_load(base.read_text(encoding="utf-8")) or {}
+    provider = build_provider(name, cfg, raw)
+    # The bench kernel calls prepare_env() before any provider use (it exports
+    # the E2B_*/OPEN_SANDBOX_* credentials and validates the backend config) --
+    # faststart must do the same or the SDKs run unauthenticated.
+    provider.prepare_env()
+    return provider
 
 
 def _capability_matrix(suite, plan: list[Trial]) -> dict:
@@ -608,6 +618,16 @@ def _run_single(path: Path) -> int:
         provider = _build_provider(provider_name, suite)
     run_id = raw.get("run_id", "local")
     trial_id = raw.get("trial_id", "trial")
+    # First line in driver.log: what this child is about to hit (a blank log
+    # during a hung first request is undebuggable).
+    logger.info(
+        "child %s: provider=%s suite=%s base_config=%s api_url=%s",
+        trial_id,
+        provider_name,
+        raw.get("suite", "-"),
+        raw.get("base_config", "-"),
+        os.environ.get("E2B_API_URL", "-"),
+    )
     verbs = ProviderVerbs(
         provider,
         _create_profile_for(raw),

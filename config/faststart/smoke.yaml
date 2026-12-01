@@ -1,3 +1,4 @@
+base_config: config/common/faststart.yaml
 provider: fake
 isolation: inprocess
 readiness:

@@ -97,3 +97,31 @@ def test_cleanup_managed_delegates_when_supported():
     verbs.create(1)
     verbs.create(2)
     assert verbs.cleanup_managed() == 2
+
+
+def test_create_fails_fast_on_mock_sandbox_id():
+    """A provider whose backend SDK is missing falls back to its import mock and
+    returns mock_sandbox_id instantly -- the run must fail fast with the fix in
+    the message instead of silently measuring nothing."""
+    p = FakeProvider()
+    original = p.create_one
+
+    def mock_create(index, **kwargs):
+        inst = original(index, **kwargs)
+        inst.id = "mock_sandbox_id"
+        return inst
+
+    p.create_one = mock_create  # type: ignore[method-assign]
+    verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(), operation="create")
+    try:
+        verbs.create(1)
+        raise AssertionError("mock sandbox id must fail fast")
+    except RuntimeError as exc:
+        assert "SDK is not installed" in str(exc)
+
+
+def test_real_ids_pass_the_mock_guard():
+    p = FakeProvider()
+    verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(), operation="create")
+    result = verbs.create(1)
+    assert result.status is Status.OK  # fake-1 is not a mock id

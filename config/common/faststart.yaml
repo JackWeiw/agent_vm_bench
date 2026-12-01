@@ -47,13 +47,20 @@ docker:
   cpu_limit: 2.0
   memory_limit: "2g"
   create_timeout: 300
-  pin_cpus: null
-  pin_mems: null
 
 aenv:
-  template: "openclaw-coding-python-v1"
+  template: "01a21250-1fd9-7981-9e99-e3a19001eb86"  # this deployment's built template (an AENV snapshot id)
   create_timeout: 86400
   sandbox_ids_file: "sandboxs_faststart_aenv.txt"
+  env:
+    # Real key lives in ~/.e2b/config.json (teamApiKey) on the bench host --
+    # the placeholders below are treated as unset and fall back to it, so no
+    # real credential ever lands in this file.
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+    E2B_API_KEY: "your_e2b_api_key_here"
+    E2B_DOMAIN: "e2b.app"
+    E2B_API_URL: "http://localhost:8000"      # AENV control plane on this host
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # AENV data plane (envd proxy)
   # aenv_home_path: "/var/lib/aenv"   # snapshot-scan base (replay concern; unused by faststart v1)
   # ccl_bind: true                    # exec-mode-only CCL pinning; harmless but pointless here
 

@@ -28,6 +28,26 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+# Sandbox ids the provider import-fallbacks return when the backend SDK is not
+# installed (e2b / sandboxsched / cubesandbox mocks all use "mock_sandbox_id").
+# A faststart run against a mock would silently measure nothing -- the create
+# "succeeds" instantly and the readiness probe burns its whole budget -- so the
+# verbs fail fast with the fix in the message instead.
+_MOCK_SANDBOX_ID_PREFIX = "mock_"
+
+
+def _ensure_real(inst, verb: str) -> None:
+    sandbox_id = str(getattr(inst, "id", "") or "")
+    if sandbox_id.startswith(_MOCK_SANDBOX_ID_PREFIX):
+        raise RuntimeError(
+            f"{verb} returned mock sandbox id {sandbox_id!r}: the backend SDK is "
+            "not installed, so the provider is running against its import mock "
+            "and any measurement would be meaningless. Install the pinned SDK "
+            "(e.g. pip install 'e2b==2.46.0' -- the version pin matters, newer "
+            "e2b breaks the AENV create shape) and rerun."
+        )
+
+
 class ProviderVerbs:
     """One trial's timed view over a provider (one operation, one profile, one tag set).
 
@@ -123,11 +143,14 @@ class ProviderVerbs:
 
     # ------------------------------------------------------------------ probe
     def _probe(self, inst: SandboxInstance, t0: float) -> tuple[float | None, int, float]:
-        """Tight readiness loop: exec ``probe_command`` until exit 0 with output.
+        """Tight readiness loop: exec ``probe_command`` until it exits 0.
 
         Returns ``(usable_sec_from_t0, probe_count, cumulative_probe_sec)``;
         ``usable_sec`` is ``None`` when the probe budget expires. Probe time is
         recorded, never hidden -- at high concurrency the probe is real load.
+        The success rule is exit code only (the default probe ``true`` produces
+        no stdout -- requiring output here would burn the whole budget on a
+        perfectly healthy sandbox).
         """
         if not self.readiness.enabled:
             return None, 0, 0.0
@@ -142,7 +165,7 @@ class ProviderVerbs:
                 result = self.provider.exec(inst, self.readiness.probe_command)
                 spent += time.perf_counter() - started
                 count += 1
-                if result.exit_code == 0 and result.stdout.strip():
+                if result.exit_code == 0:
                     return time.perf_counter() - t0, count, spent
             except Exception:
                 spent += time.perf_counter() - started
@@ -209,6 +232,7 @@ class ProviderVerbs:
             metadata=self.tags,
             probe_ready=False,
         )
+        _ensure_real(inst, "create_one")
         api = time.perf_counter() - t0
         self.record_created(inst, origin)
         return self._result(request, slot, t0=t0, api_sec=api, inst=inst, usable=True)
@@ -218,6 +242,7 @@ class ProviderVerbs:
         inst = self.provider.create_from_snapshot(
             ref, request, profile=self.profile, metadata=self.tags, probe_ready=False
         )
+        _ensure_real(inst, "create_from_snapshot")
         api = time.perf_counter() - t0
         self.record_created(inst, "request")
         return self._result(request, slot, t0=t0, api_sec=api, inst=inst, usable=True)
@@ -225,6 +250,7 @@ class ProviderVerbs:
     def clone(self, request: int, inst: SandboxInstance, slot: int = -1) -> OpResult:
         t0 = time.perf_counter()
         clone = self.provider.clone(inst, request, profile=self.profile, metadata=self.tags, probe_ready=False)
+        _ensure_real(clone, "clone")
         api = time.perf_counter() - t0
         self.record_created(clone, "request")
         return self._result(request, slot, t0=t0, api_sec=api, inst=clone, usable=True)
