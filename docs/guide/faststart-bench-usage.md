@@ -31,11 +31,17 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-sandbox-stats.csv (one percentile row per trial)
-operation  profile  concurrency  create_p50  create_p99  usable_p50  alive_p50
-create     s1       1            0.017       0.229       0.028       0.1
-pause      s1       1            0.068       0.068       —           5.1   ← hold_sec=5 shows up
-resume     s1       1            0.211       0.211       0.226       5.4
+sandbox-stats.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns)
+operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
+create     s1       1            0.017       0.229       0.229       0.028       0.1
+pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
+resume     s1       1            0.211       0.211       0.211       0.226       5.4
+
+report.txt (every trial carries a full percentile block)
+create  s1  c=1  ok=4/4 tps=6.827 valid=True
+    create: min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
+    usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
+    alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
 ```
 
 ---
@@ -71,7 +77,7 @@ Unsupported operations are **skipped automatically** (WARNING; `--strict` fails 
 |---|---|---|
 | fake | all 8 | nothing (Tier 0) |
 | aenv (this host :8000, live-verified) | create, pause, resume | key in `~/.e2b/config.json`; template = this deployment's snapshot id |
-| aenv-go (gitcode mainline only) | same as aenv (inherits it, faststart-ready) | build the Go worker first: `bash go-client/build.sh` |
+| aenv-go (gitcode mainline, **live-verified**) | create, pause, resume (same as aenv) | build the Go worker: `bash go-client/build.sh` (needs go ≥1.22, installed at /usr/local/go on this host) |
 | sandboxsched | create, snapshot, restore, pause, resume, multi_image | a reachable OpenSandbox server (`domain:`), `sandbox_group`, real image refs; SDK `opensandbox==1.2.0` |
 | docker | create, multi_image | the image locally (fetch-image pipeline); SDK `docker` |
 | e2b (cloud) | create | a real access token |

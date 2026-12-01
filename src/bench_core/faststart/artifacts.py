@@ -376,7 +376,7 @@ def write_capability_matrix(path: Path, matrix: dict) -> None:
 
 
 def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
-    """Human-readable run report: per-trial lines + capability matrix + risk flags."""
+    """Human-readable run report: per-trial lines with full stats + risk flags + matrix."""
     lines = ["=" * 70, "faststart-bench report", "=" * 70]
     for summary in summaries:
         lines.append(
@@ -384,6 +384,19 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
             f"ok={summary['succeeded']}/{summary['attempted']} "
             f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
         )
+        # The full caliber set per trial: min / p50 / p95 / p99 / max for each
+        # timing (create = the API call, usable = creation -> first probe
+        # success, alive = creation -> kill, the sandbox's total execution time).
+        stats = []
+        for label, key in (("create", "api_sec"), ("usable", "usable_sec"), ("alive", "sandbox_alive_sec")):
+            pct = summary.get(key) or {}
+            if pct:
+                stats.append(
+                    f"{label}: min={pct.get('min')} p50={pct.get('p50')} "
+                    f"p95={pct.get('p95')} p99={pct.get('p99')} max={pct.get('max')}"
+                )
+        for stat_line in stats:
+            lines.append(f"    {stat_line}")
     risky = [
         summary
         for summary in summaries

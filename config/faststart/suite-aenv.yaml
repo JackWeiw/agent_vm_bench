@@ -1,42 +1,49 @@
 # faststart-bench against the real AENV backend on this host.
 #
+# RUN:
 #   PYTHONPATH=src python3 -m bench_core.faststart.cli --suite config/faststart/suite-aenv.yaml
 #
-# Self-contained: the aenv connection block lives right here. The API key is
-# NOT in this file -- it comes from ~/.e2b/config.json (teamApiKey); the
-# placeholders below are treated as unset and fall back to it.
+# SELF-CONTAINED: the aenv connection block lives right here -- no other file
+# is needed. The API key is NOT in this file: the "your_e2b_api_key_here"
+# placeholders are treated as unset and fall back to ~/.e2b/config.json
+# ({"teamApiKey": "e2b_..."}), so no real credential lands in the repo.
 #
-# aenv supports create / pause / resume (no checkpoint/clone API). Scale
-# requests/concurrency up only after the shipped small pass looks sane.
-provider: aenv
-isolation: auto
+# TEMPLATE: this AENV deployment registers no template names -- create
+# resolves the snapshot id directly. The id below is this deployment's only
+# built template; build a new one on the server and put its id/name here.
+#
+# LIVE-VERIFIED 2026-12-01 (provider aenv AND aenv-go): 4/4 trials valid,
+# 10 real sandboxes each pass, create p50 ~16ms (warm pool).
 
-aenv:
-  template: "01a21250-1fd9-7981-9e99-e3a19001eb86"  # this deployment's built template (an AENV snapshot id)
-  create_timeout: 86400
-  sandbox_ids_file: "sandboxs_faststart_aenv.txt"
+provider: aenv            # 或 aenv-go（同一服务，走 Go worker 客户端；需先 bash go-client/build.sh）
+isolation: auto           # aenv/aenv-go 都会派子进程跑（卡死可杀，互不污染）
+
+aenv:                     # aenv-go 复用本块（aenv_go: {} 即等价于这里的全部设置）
+  template: "01a21250-1fd9-7981-9e99-e3a19001eb86"  # 本部署唯一已构建模板（快照 ID）
+  create_timeout: 86400   # 传给 Sandbox.create 的超时（服务端沙箱 TTL 秒数）
+  sandbox_ids_file: "sandboxs_faststart_aenv.txt"   # detect 模式的 ID 落盘文件
   env:
     E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
-    E2B_API_KEY: "your_e2b_api_key_here"      # placeholder -> ~/.e2b/config.json fallback
+    E2B_API_KEY: "your_e2b_api_key_here"      # 占位符 -> 回退 ~/.e2b/config.json
     E2B_DOMAIN: "e2b.app"
-    E2B_API_URL: "http://localhost:8000"      # AENV control plane on this host
-    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # AENV data plane (envd proxy)
+    E2B_API_URL: "http://localhost:8000"      # 控制面（创建/暂停/恢复/列沙箱）
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 数据面（envd 代理：exec 探测走这里，必须可达）
 
-readiness:
-  interval_start_ms: 100
-  interval_max_ms: 1000
-  timeout_sec: 120
-timeouts:
+readiness:                # 驱动侧就绪探测：循环 exec，exit 0 即"可用"
+  interval_start_ms: 100  # 首探间隔
+  interval_max_ms: 1000   # 间隔上限（backoff 1.5 倍退避）
+  timeout_sec: 120        # 单请求探测预算，超时记 timeout
+timeouts:                # 各层超时（秒）：单请求 / 整 trial / 回收 / 中断宽限 / 子进程启动
   request_sec: 120
   trial_sec: 600
   teardown_sec: 120
   interrupt_grace_sec: 15
   child_startup_sec: 60
 
-profiles:
+profiles:                 # 规格档位；operations 里引用这里的名字
   s1: {template: "01a21250-1fd9-7981-9e99-e3a19001eb86"}
 
-operations:
-  create: {concurrency: [1, 2], requests: [4]}
-  pause: {concurrency: [1], hold_sec: 5}
-  resume: {concurrency: [1], hold_sec: 5}
+operations:               # 测什么、多大压力
+  create: {concurrency: [1, 2], requests: [4]}   # 并发梯度 x 请求量
+  pause: {concurrency: [1], hold_sec: 5}         # hold_sec: 计时窗口后保持挂起 5 秒
+  resume: {concurrency: [1], hold_sec: 5}        # resume 的 hold 在计时窗口前

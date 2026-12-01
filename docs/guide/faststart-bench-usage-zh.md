@@ -31,11 +31,17 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-sandbox-stats.csv（每 trial 一行分位数）
-operation  profile  concurrency  create_p50  create_p99  usable_p50  alive_p50
-create     s1       1            0.017       0.229       0.028       0.1
-pause      s1       1            0.068       0.068       —           5.1   ← hold_sec=5 可见
-resume     s1       1            0.211       0.211       0.226       5.4
+sandbox-stats.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列）
+operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
+create     s1       1            0.017       0.229       0.229       0.028       0.1
+pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
+resume     s1       1            0.211       0.211       0.211       0.226       5.4
+
+report.txt（每个 trial 附完整分位行）
+create  s1  c=1  ok=4/4 tps=6.827 valid=True
+    create: min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
+    usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
+    alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
 ```
 
 ---
@@ -71,7 +77,7 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 |---|---|---|
 | fake | 全部 8 个 | 无（Tier 0） |
 | aenv（本机 :8000，已实测） | create、pause、resume | key 在 `~/.e2b/config.json`；模板用本部署快照 ID |
-| aenv-go（仅 gitcode 主线携带） | 同 aenv（继承其实现，faststart 直接可用） | 先编译 Go worker：`bash go-client/build.sh` |
+| aenv-go（仅 gitcode 主线，**已实测**） | create、pause、resume（同 aenv） | 编译 Go worker：`bash go-client/build.sh`（需 go ≥1.22，本机已装 `/usr/local/go`） |
 | sandboxsched | create、snapshot、restore、pause、resume、multi_image | OpenSandbox 服务器地址（`domain:`）、`sandbox_group`、真实镜像引用；SDK `opensandbox==1.2.0` |
 | docker | create、multi_image | 本地有镜像（fetch-image 流水线）；SDK `docker` |
 | e2b（云） | create | 真实 access token |

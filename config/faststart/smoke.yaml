@@ -1,6 +1,17 @@
-provider: fake
-isolation: inprocess
-readiness:
+# faststart-bench Tier-0 smoke: the FAKE provider drives all 8 operations
+# with no SDK, no credentials, no backend -- seconds to run.
+#
+# RUN:
+#   PYTHONPATH=src python3 -m bench_core.faststart.cli --suite config/faststart/smoke.yaml
+#
+# NOTE: the profile names and image lists below are FAKE -- this suite
+# verifies the toolchain, not a backend. Real runs: suite-aenv.yaml (or a
+# self-contained suite with your provider's block inline).
+
+provider: fake            # in-memory backend; no SDK required
+isolation: inprocess      # fake is trusted -- runs in this process (auto would also pick inprocess)
+
+readiness:                # fake exec returns instantly; tight probe settings keep it snappy
   interval_start_ms: 5
   interval_max_ms: 20
   timeout_sec: 30
@@ -8,9 +19,11 @@ timeouts:
   request_sec: 10
   trial_sec: 60
   teardown_sec: 10
+
 profiles:
-  s1: {template: "1vcpu-1gib"}
-operations:
+  s1: {template: "1vcpu-1gib"}   # fake name -- anything works
+
+operations:               # all 8 operations, tiny scale
   create: {concurrency: [1, 2], requests: [5]}
   snapshot: {concurrency: [1]}
   restore: {concurrency: [1], requests: [3]}
@@ -18,7 +31,7 @@ operations:
   clone: {concurrency: [1]}
   pause: {concurrency: [1], hold_sec: 0.1}
   resume: {concurrency: [1], hold_sec: 0.1}
-  multi_image:
+  multi_image:            # 2 fake images x 2 replicas = cold/warm waves
     - image_list_file: smoke-images.txt
       replicas: 2
       concurrency: 2
