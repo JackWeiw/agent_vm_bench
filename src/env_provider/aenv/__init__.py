@@ -23,6 +23,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bench_core.config import KernelConfig
@@ -34,6 +36,7 @@ from env_provider.aenv._ccl import (
     RESOLVER,
     bind_ccl_affinity,
     bind_process_all_threads,
+    numa_domain_count,
 )
 from env_provider.aenv._snapshot import scan_snapshot_sizes
 from env_provider.e2b import E2BProvider
@@ -212,8 +215,7 @@ class AenvProvider(E2BProvider):
             for state in states.values():
                 self._pin_fc(state, pin_cpus)
         if self._ccl_active():
-            for state in states.values():
-                self._bind_ccl(state)
+            self._bind_all_ccl(states.values())
         return self._translate(states)
 
     def _pin_active(self) -> bool:
@@ -327,6 +329,47 @@ class AenvProvider(E2BProvider):
             return False
         return True
 
+    def _bind_all_ccl(self, states) -> None:
+        """Bind every created sandbox, overlapping the binds when configured.
+
+        Each bind attaches the firecracker to a cpuset whose cpuset.mems it is
+        not on yet, so the kernel migrates its guest RAM synchronously inside
+        the attach syscall. Binding a large fleet serially therefore costs
+        N x per-sandbox migration time, which dominates create. ``aenv.ccl_bind_workers``
+        (> 1) runs them in a thread pool; the migration still shares host
+        memory bandwidth and scales with resident GB, so this shortens wall
+        time, it does not make migration free.
+        """
+        states = list(states)
+        if not states:
+            return
+        workers = int(getattr(self._config, "ccl_bind_workers", 0) or 0)
+        if workers <= 0:
+            # Migrations to the same node serialize on the kernel's zone/LRU
+            # locks, so the useful ceiling is one bind in flight per target
+            # NUMA node -- more workers just queue on the same node.
+            workers = max(1, numa_domain_count())
+        if workers <= 1 or len(states) == 1:
+            for state in states:
+                self._bind_ccl(state)
+            return
+        with ThreadPoolExecutor(max_workers=min(workers, len(states)), thread_name_prefix="ccl-bind") as pool:
+            # _bind_ccl already guards the bind itself; the extra wrapper keeps
+            # an unexpected task error from unwinding an already-created fleet.
+            list(pool.map(self._bind_ccl_guarded, states))
+
+    def _bind_ccl_guarded(self, state) -> None:
+        """Run one bind in a pool worker; never raises."""
+        try:
+            self._bind_ccl(state)
+        except Exception as task_err:  # noqa: BLE001 -- never unwind a working fleet
+            logger.warning(
+                "CCL bind task failed for sandbox index %s: %s: %r",
+                getattr(state, "sandbox_id", "?"),
+                type(task_err).__name__,
+                task_err,
+            )
+
     def _bind_ccl(self, state) -> None:
         """Pin one sandbox's firecracker to its CCL. Best-effort; never raises.
 
@@ -338,6 +381,7 @@ class AenvProvider(E2BProvider):
         sbx = getattr(state, "sandbox_obj", None)
         sandbox_id = str(getattr(sbx, "sandbox_id", "") or "") if sbx is not None else ""
         sandbox_index = state.sandbox_id - 1
+        started = time.perf_counter()
         try:
             bind_ccl_affinity(sandbox_id, sandbox_index, self._config)
         except Exception as aff_err:  # noqa: BLE001 -- never unwind a working sandbox
@@ -346,6 +390,12 @@ class AenvProvider(E2BProvider):
                 state.sandbox_id,
                 type(aff_err).__name__,
                 aff_err,
+            )
+        finally:
+            logger.info(
+                "CCL bind sandbox_index=%d elapsed_ms=%.0f",
+                sandbox_index,
+                (time.perf_counter() - started) * 1000,
             )
 
     def pause(self, inst: SandboxInstance) -> None:

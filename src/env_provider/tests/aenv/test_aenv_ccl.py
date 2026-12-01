@@ -103,7 +103,7 @@ class _FakeSbx:
         self.killed = True
 
 
-def _make_provider(monkeypatch, *, ccl_bind=False, total_count=1, replay_mode="exec_only"):
+def _make_provider(monkeypatch, *, ccl_bind=False, total_count=1, replay_mode="exec_only", ccl_bind_workers=8):
     """Build an AenvProvider with a fake e2b SDK + an attached ReplayConfig.
 
     ``replay_mode`` defaults to ``exec_only`` (one of the two replay modes
@@ -114,7 +114,7 @@ def _make_provider(monkeypatch, *, ccl_bind=False, total_count=1, replay_mode="e
     monkeypatch.setattr("env_provider.e2b.manager.Sandbox", _FakeSandboxCls())
     wf = ReplayConfig(replay_mode=replay_mode) if replay_mode is not None else None
     cfg = KernelConfig(workflow_type="replay", total_count=total_count, workflow_config=wf)
-    return AenvProvider(cfg, Config(ccl_bind=ccl_bind), threading.Event())
+    return AenvProvider(cfg, Config(ccl_bind=ccl_bind, ccl_bind_workers=ccl_bind_workers), threading.Event())
 
 
 def _record_binds(monkeypatch):
@@ -639,6 +639,47 @@ def test_create_all_binds_each_sandbox_in_exec_only(monkeypatch):
     # One bind per created sandbox; indices 0..2, ids sbx-1..sbx-3.
     assert {idx for _, idx in calls} == {0, 1, 2}
     assert {sid for sid, _ in calls} == {"sbx-1", "sbx-2", "sbx-3"}
+
+
+def test_create_all_binds_run_in_parallel(monkeypatch):
+    # A serial pass over a large fleet multiplies the per-sandbox migration
+    # time; ccl_bind_workers > 1 must overlap the binds. The barrier only
+    # releases when two binds are in flight at once.
+    provider = _make_provider(monkeypatch, ccl_bind=True, total_count=8, ccl_bind_workers=4)
+    barrier = threading.Barrier(2, timeout=10)
+    calls: list[tuple[str, int]] = []
+
+    def _overlap(sandbox_id, sandbox_index, config):  # noqa: ARG001
+        barrier.wait()
+        calls.append((sandbox_id, sandbox_index))
+
+    monkeypatch.setattr("env_provider.aenv.bind_ccl_affinity", _overlap)
+    provider.create_all()
+    assert {idx for _, idx in calls} == set(range(8))
+
+
+def test_create_all_auto_workers_follow_numa_nodes(monkeypatch):
+    # ccl_bind_workers=0 -> one worker per NUMA node: migrations to the same
+    # node serialize on kernel zone/LRU locks, so more workers just queue.
+    monkeypatch.setattr("env_provider.aenv.numa_domain_count", lambda: 2)
+    provider = _make_provider(monkeypatch, ccl_bind=True, total_count=4, ccl_bind_workers=0)
+    barrier = threading.Barrier(2, timeout=10)
+    calls: list[tuple[str, int]] = []
+
+    def _overlap(sandbox_id, sandbox_index, config):  # noqa: ARG001
+        barrier.wait()
+        calls.append((sandbox_id, sandbox_index))
+
+    monkeypatch.setattr("env_provider.aenv.bind_ccl_affinity", _overlap)
+    provider.create_all()
+    assert {idx for _, idx in calls} == set(range(4))
+
+
+def test_create_all_binds_serially_with_one_worker(monkeypatch):
+    provider = _make_provider(monkeypatch, ccl_bind=True, total_count=3, ccl_bind_workers=1)
+    calls = _record_binds(monkeypatch)
+    provider.create_all()
+    assert [idx for _, idx in calls] == [0, 1, 2]
 
 
 def test_create_all_skips_ccl_in_lifecycle(monkeypatch, caplog):
