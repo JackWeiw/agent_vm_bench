@@ -138,6 +138,11 @@ class MarkerFake(FakeProvider):
         self.files: dict[int, str] = {}
 
     def exec(self, inst, command, *, timeout=None, cwd=None, env=None):
+        if not inst.is_alive:
+            # Honest liveness: a dead sandbox must not answer exec. The plain
+            # FakeProvider ignores is_alive, which is exactly what let a
+            # verify-after-dispose bug hide once.
+            return CommandResult(125, "", "sandbox is dead")
         if command.startswith("sh -c 'printf"):
             self.files[inst.index] = command.split()[3]
             return CommandResult(0, "", "")
@@ -240,3 +245,75 @@ def test_multi_image_runs_cold_wave_before_warm_wave():
     # timed window -- teardown reaps the products and closes their lifetimes.
     assert all(r.dispose_status == "skipped" for r in result.results)
     assert len(verbs.lifetimes()) == 4, "teardown must close every multi_image sandbox in the ledger"
+
+
+# --------------------------------------------------------------------- review regressions
+def test_multi_image_ids_are_unique_across_waves():
+    """Review C1: wave-0 products stay alive until teardown (recycle=False); a reused
+    index would overwrite live provider state and corrupt the lifetime ledger."""
+    p = FakeProvider()
+    verbs = _verbs(p, operation="multi_image")
+    wl = Workload(concurrency=2, slots=0, requests=4, images=("img-a", "img-b"), replicas=2)
+    result = run_trial(OPERATIONS["multi_image"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification())
+    ids = [entry["sandbox_id"] for entry in verbs.lifetimes()]
+    requests_seen = [r.request for r in result.results]
+    assert len(set(ids)) == 4, ids
+    assert len(set(requests_seen)) == 4
+    # Every image got one request per replica (4 requests: 2 images x 2 replicas).
+    assert sorted(r.image for r in result.results) == ["img-a", "img-a", "img-b", "img-b"]
+
+
+def test_snapshot_verify_survives_default_recycle():
+    """Review I1: with the default recycle the produced checkpoint was deleted before
+    verification ran. Enabling verify must suppress per-request recycle for
+    product-checking operations so the check sees a live checkpoint."""
+    p = MarkerFake()
+    verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(), operation="snapshot")
+    wl = Workload(concurrency=1, slots=1, requests=1, verify="sample")
+    result = run_trial(
+        OPERATIONS["snapshot"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification(mode="sample", strict=True)
+    )
+    assert result.valid is True
+    assert any(r.verify_status is VerifyStatus.OK for r in result.results)
+    # The checkpoint was reaped by teardown, not by an intra-trial dispose.
+    assert all(r.dispose_status == "skipped" for r in result.results)
+    assert not p._snapshots
+
+
+def test_dispose_error_registers_for_teardown():
+    """Review I3: a failed dispose must not leak the product -- teardown retries it."""
+    p = FakeProvider()
+    original_kill = p.kill_one
+    calls = {"n": 0}
+
+    def flaky_kill(inst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient kill failure")
+        original_kill(inst)
+
+    p.kill_one = flaky_kill  # type: ignore[method-assign]
+    verbs = _verbs(p)
+    wl = Workload(concurrency=1, slots=0, requests=1)
+    result = run_trial(OPERATIONS["create"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification())
+    assert result.results[0].dispose_status == "error"
+    assert result.results[0].status is Status.OK  # dispose failure never fails the operation
+    # Teardown retried: the product is dead and its lifetime closed as ok.
+    assert p._instances[0].is_alive is False
+    assert verbs.lifetimes()[-1]["kill_status"] == "ok"
+
+
+def test_open_sandboxes_are_flushed_to_the_ledger():
+    """Review I4: a sandbox teardown could not kill still gets a ledger record."""
+    p = FakeProvider()
+    verbs = _verbs(p)
+    killed = verbs.create(1).target
+    verbs.kill(killed)
+    open_inst = verbs.create(2).target  # created, never killed
+    verbs.flush_open_lifetimes()
+    entries = {entry["sandbox_id"]: entry for entry in verbs.lifetimes()}
+    assert entries[killed.id]["kill_status"] == "ok"
+    assert entries[killed.id]["alive_sec"] is not None
+    assert entries[open_inst.id]["kill_status"] == "open"
+    assert entries[open_inst.id]["alive_sec"] is None
+    assert entries[open_inst.id]["created_at"] is not None

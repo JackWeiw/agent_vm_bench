@@ -272,10 +272,22 @@ def image_waves(images: list[str], replicas: int, concurrency: int) -> list[list
     wave, dispatch is bounded by ``concurrency``. ``batch_in_wave`` records the
     dispatch batch for diagnostics only -- the cold/warm definition stays
     ``wave == 0``.
+
+    ``index`` is globally unique across the whole trial (``r * len(images) + i``),
+    NOT the per-wave image position: providers key state (and docker names
+    containers) by index, and multi_image keeps wave-0 products alive until
+    teardown -- a reused index would overwrite live state and corrupt the
+    per-sandbox lifetime ledger.
     """
     return [
         [
-            OpRequest(index=i, image=img, replica=r, wave=r, batch_in_wave=i // concurrency)
+            OpRequest(
+                index=r * len(images) + i,
+                image=img,
+                replica=r,
+                wave=r,
+                batch_in_wave=i // concurrency,
+            )
             for i, img in enumerate(images)
         ]
         for r in range(replicas)

@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from bench_core.faststart.model import (
     Dispose,
@@ -249,6 +249,8 @@ def _dispose(op: Op, result: OpResult, wl: Workload, verbs: ProviderVerbs, pool:
         result.dispose_status = "ok"
     except Exception:  # noqa: BLE001 -- dispose failure never fails the operation
         result.dispose_status = "error"
+        # A failed dispose would leak the product -- teardown must retry it.
+        _register_for_teardown(op, result, pool)
     result.dispose_sec = time.perf_counter() - started
     return result
 
@@ -388,8 +390,8 @@ def verify_trial(
             logger.warning("verify failed for request %d: %s", result.request, exc)
             ok = False
         result.verify_status = VerifyStatus.OK if ok else VerifyStatus.FAILED
-    per_result = (time.perf_counter() - started) / max(1, len(results))
-    for result in results:
+    per_result = (time.perf_counter() - started) / max(1, len(targets))
+    for result in targets:
         result.verify_sec = per_result
 
 
@@ -420,6 +422,28 @@ def _verify_one(op: Op, result: OpResult, verbs: ProviderVerbs, token: str) -> b
 
 
 # --------------------------------------------------------------------- run_trial
+def _maybe_relax_recycle_for_verification(op: Op, wl: Workload, verification: Verification) -> Workload:
+    """Verification checks the PRODUCT (snapshot/restore/clone): keep it alive until verify.
+
+    With the default recycle the product is killed/deleted inside the timed
+    window, before verify_trial runs -- the check would hit a dead sandbox or
+    a deleted checkpoint. With verification on, per-request recycle is
+    suppressed for those operations and teardown reaps after the checks;
+    verify runs are therefore never dispose-comparable to verify: none runs.
+    """
+    if verification.mode == "none" or op.verb.value not in ("snapshot", "restore", "clone"):
+        return wl
+    recycle = wl.recycle if wl.recycle is not None else op.default_recycle
+    if not recycle:
+        return wl
+    logger.info(
+        "verify=%s on %s: suppressing per-request recycle so the product survives to verification",
+        verification.mode,
+        op.name,
+    )
+    return replace(wl, recycle=False)
+
+
 def _build_waves(op: Op, wl: Workload) -> list[list[OpRequest]]:
     """The dispatch schedule: one flat wave, or multi_image's serial cold/warm waves."""
     from bench_core.faststart.model import image_waves
@@ -438,6 +462,7 @@ def run_trial(
     verification: Verification,
 ) -> TrialResult:
     """One trial: prepare -> pump -> verify -> teardown, with every phase timed separately."""
+    wl = _maybe_relax_recycle_for_verification(op, wl, verification)
     pool = SourcePool(wl.slots)
     result = TrialResult()
     token = f"faststart-{time.time_ns()}"
@@ -475,6 +500,9 @@ def run_trial(
         teardown_started = time.perf_counter()
         teardown_errors = pool.teardown(verbs, timeout_sec=timeouts.teardown_sec)
         result.teardown_sec = time.perf_counter() - teardown_started
+        # Sandboxes teardown could not kill (abandoned on timeout) still get a
+        # ledger record -- the every-sandbox-accounted-for guarantee.
+        verbs.flush_open_lifetimes()
     if teardown_errors:
         logger.warning("teardown left %d error(s): %s", len(teardown_errors), "; ".join(teardown_errors[:3]))
     result.attempted = len(result.results)

@@ -96,6 +96,31 @@ class ProviderVerbs:
         """Closed lifetime records; open (never-killed) sandboxes are appended by the caller."""
         return list(self.sandbox_lifetimes)
 
+    def flush_open_lifetimes(self) -> None:
+        """Append records for sandboxes still open after teardown (abandoned kills).
+
+        Keeps the ledger's "every created sandbox is accounted for" guarantee:
+        ``killed_at`` / ``alive_sec`` stay None with ``kill_status="open"``, so
+        a teardown timeout shows up as an unaccounted window instead of the
+        sandbox silently vanishing from the artifacts.
+        """
+        for sandbox_id in list(self._created_perf):
+            self.sandbox_lifetimes.append(
+                {
+                    "sandbox_id": sandbox_id,
+                    "operation": self.operation,
+                    "profile": self.profile.label,
+                    "run_id": self.run_id,
+                    "trial_id": self.trial_id,
+                    "origin": self._origin.pop(sandbox_id, "unknown"),
+                    "created_at": self._created_wall.pop(sandbox_id, None),
+                    "killed_at": None,
+                    "alive_sec": None,
+                    "kill_status": "open",
+                }
+            )
+            self._created_perf.pop(sandbox_id, None)
+
     # ------------------------------------------------------------------ probe
     def _probe(self, inst: SandboxInstance, t0: float) -> tuple[float | None, int, float]:
         """Tight readiness loop: exec ``probe_command`` until exit 0 with output.
