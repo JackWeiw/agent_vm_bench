@@ -153,6 +153,11 @@ def detect_numa_domains(sysfs_root: Path) -> list[set[int]]:
     return list(_numa_node_map(sysfs_root).values())
 
 
+def numa_domain_count() -> int:
+    """Number of NUMA nodes on this host (0 when sysfs exposes none)."""
+    return len(detect_numa_domains(_SYSFS_ROOT))
+
+
 def detect_socket_domains(sysfs_root: Path) -> list[set[int]]:
     """Detect socket CPU sets via ``topology/physical_package_id`` (sysfs has
     no socket cpulist file), sorted by package id."""

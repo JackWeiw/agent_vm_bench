@@ -198,6 +198,13 @@ class Config:
     # ``<root>`` (cpuset.cpus/mems = the whole allowed set); this caps the
     # round-robin to that set even when it was not. Empty -> affinity-only.
     ccl_cpuset_root: str | None = None
+    # Parallelism for the create_all bind pass. Each bind is a synchronous
+    # page migration of that sandbox's guest RAM (cpuset.memory_migrate=1), so
+    # a serial pass over a large fleet costs N x per-sandbox migration time.
+    # 0 = auto (one worker per NUMA node -- migrations to the same node
+    # serialize on kernel zone/LRU locks, so more just queue); 1 = serial;
+    # > 1 = fixed.
+    ccl_bind_workers: int = 0
 
     # AENV snapshot dir override. When set, the AenvProvider stats
     # ``<snapshot_dir>/<sandbox_id>/`` for per-pause overlaybd snapshot sizes.
@@ -261,6 +268,7 @@ class Config:
             ccl_total_count=backend.get("ccl_total_count", 24),
             ccl_vcpus_per_ccl=backend.get("ccl_vcpus_per_ccl", 16),
             ccl_cpuset_root=backend.get("ccl_cpuset_root") or None,
+            ccl_bind_workers=int(backend.get("ccl_bind_workers") or 0),
         )
 
     def setup_e2b_env(self) -> None:

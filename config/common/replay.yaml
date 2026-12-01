@@ -90,10 +90,15 @@ aenv:
   # by construction). Start the AENV server inside <root> to cap the whole tree
   # (cpus/mems, e.g. one socket's nodes); its cpuset.cpus also caps the
   # round-robin set.
-  # ccl_bind: true             # active only with replay.mode exec_only / exec_ephemeral
-                               # (e.g. an oversub sweep overriding mode); no-op in lifecycle
+  # ccl_bind: true             # binds in every workflow that never pauses/resumes its
+                               # sandboxes (exec_only / exec_ephemeral replay and the
+                               # browser/coding/document workflows); no-op in lifecycle
   # ccl_granularity: auto
   # ccl_cpuset_root: /sys/fs/cgroup/cpuset/aenv
+  # ccl_bind_workers: 0       # parallel create_all binds; 0 = auto (one per NUMA
+                               # node -- same-node migrations serialize in the
+                               # kernel), 1 = serial, >1 = fixed. Each bind migrates
+                               # that sandbox's guest RAM synchronously.
   # ccl_total_count: 24      # fallback arithmetic topology only (new Kunpeng layout)
   # ccl_vcpus_per_ccl: 16    # fallback arithmetic block size
   env:
