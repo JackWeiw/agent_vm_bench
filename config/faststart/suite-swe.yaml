@@ -1,0 +1,83 @@
+# faststart-bench full sweep -- the design spec's matrix (aenv-go shape: any
+# subprocess-isolated lifecycle backend; swap --provider at the CLI).
+#
+#   faststart-bench --suite config/faststart/suite-swe.yaml --provider sandboxsched \
+#     --operations create,restore --profiles s1,s2 --concurrency 1,10,50 --repeats 3 --dry-run
+#
+# The user table maps onto operations as:
+#   create   c1..c500 x requests 20..2000   -> grid: product
+#   snapshot c1/c50/c100, 5 formal rounds   -> repeats: 5
+#   restore  c1..c200 x requests 20..2000   -> restore_source: shared
+#   rollback c1/c5/c10                      -> repeats: 1 (default)
+#   clone    c1/c10/c20/c50                 -> repeats: 1 (default)
+#   pause    c1/c5/c10, paused >= 10s       -> hold_sec: 10 (Hold.TEARDOWN)
+#   resume   c1/c5/c10, paused >= 10s       -> hold_sec: 10 (Hold.PREPARE)
+#   multi-image 200x8 / 100x16 @ c160       -> one body per image-set
+#
+# NOTE on provider choice: this suite needs snapshot/restore/rollback/clone.
+# sandboxsched covers snapshot+restore (disk checkpoints); rollback/clone stay
+# matrix-marked unsupported until a provider verifies them live -- run with
+# --operations filtered to what your provider supports, or expect the
+# non-strict skip warnings.
+
+base_config: config/common/faststart.yaml
+provider: sandboxsched
+isolation: auto
+max_live: null              # optional live-peak guard (fail-fast over budget)
+
+readiness:
+  enabled: true
+  interval_start_ms: 50
+  backoff: 1.5
+  interval_max_ms: 1000
+  timeout_sec: 300
+  probe_command: "true"
+
+timeouts:
+  request_sec: 300
+  trial_sec: 3600
+  teardown_sec: 300
+  interrupt_grace_sec: 30
+  child_startup_sec: 60
+
+verification:
+  default_mode: none        # none | sample | all (--verify-stateful bumps stateful ops to sample)
+  samples: 3
+  strict: true
+
+profiles:
+  s1: {template: "1vcpu-1gib"}
+  s2: {template: "2vcpu-2gib"}
+  s3: {template: "2vcpu-4gib"}
+
+operations:
+  create:
+    concurrency: [1, 10, 50, 100, 200, 500]
+    requests:    [20, 100, 500, 2000]
+    grid: product
+  snapshot:
+    concurrency: [1, 50, 100]
+    repeats: 5
+  restore:
+    concurrency: [1, 10, 50, 100, 200]
+    requests:    [20, 100, 500, 2000]
+    restore_source: shared
+  rollback:
+    concurrency: [1, 5, 10]
+  clone:
+    concurrency: [1, 10, 20, 50]
+  pause:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
+  resume:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
+  multi_image:
+    - image_pattern: "registry.local/bench/img-{i:03d}:latest"
+      image_count: 200
+      replicas: 8
+      concurrency: 160
+    - image_pattern: "registry.local/bench/img-{i:03d}:latest"
+      image_count: 100
+      replicas: 16
+      concurrency: 160

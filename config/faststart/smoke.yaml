@@ -1,0 +1,24 @@
+provider: fake
+isolation: inprocess
+readiness:
+  interval_start_ms: 5
+  interval_max_ms: 20
+  timeout_sec: 30
+timeouts:
+  request_sec: 10
+  trial_sec: 60
+  teardown_sec: 10
+profiles:
+  s1: {template: "1vcpu-1gib"}
+operations:
+  create: {concurrency: [1, 2], requests: [5]}
+  snapshot: {concurrency: [1]}
+  restore: {concurrency: [1], requests: [3]}
+  rollback: {concurrency: [1]}
+  clone: {concurrency: [1]}
+  pause: {concurrency: [1], hold_sec: 0.1}
+  resume: {concurrency: [1], hold_sec: 0.1}
+  multi_image:
+    - image_list_file: smoke-images.txt
+      replicas: 2
+      concurrency: 2

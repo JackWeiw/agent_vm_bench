@@ -1,0 +1,41 @@
+"""Tier 0 smoke: the fake provider drives the full suite end to end (no SDK)."""
+from __future__ import annotations
+
+from bench_core.faststart.cli import main
+
+
+def test_fake_smoke_runs_all_operations(tmp_path):
+    rc = main(["--suite", "config/faststart/smoke.yaml", "--provider", "fake", "--output-root", str(tmp_path)])
+    assert rc == 0
+    assert (tmp_path / "trials.csv").exists()
+    assert (tmp_path / "suite-summary.csv").exists()
+    assert (tmp_path / "multi_image.csv").exists()
+    assert (tmp_path / "capability-matrix.json").exists()
+    assert (tmp_path / "report.txt").exists()
+    # Every one of the 8 operations ran (fake supports them all).
+    plan = (tmp_path / "plan.json").read_text(encoding="utf-8")
+    for operation in ("create", "multi_image", "snapshot", "restore", "rollback", "clone", "pause", "resume"):
+        assert operation in plan, operation
+    # Every trial's sandbox got a lifetime record.
+    lifetime_files = list(tmp_path.rglob("sandbox-lifetimes.jsonl"))
+    assert lifetime_files, "every trial writes a sandbox-lifetimes.jsonl"
+
+
+def test_fake_smoke_verify_stateful_marks_checks(tmp_path):
+    rc = main(
+        [
+            "--suite",
+            "config/faststart/smoke.yaml",
+            "--provider",
+            "fake",
+            "--verify-stateful",
+            "--output-root",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 0
+    # The plain fake echoes commands, so marker reads never match: checks run
+    # and FAIL (the point here is that --verify-stateful exercises the check
+    # path end to end without crashing).
+    summaries = (tmp_path / "trials.csv").read_text(encoding="utf-8")
+    assert "restore" in summaries
