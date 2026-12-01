@@ -347,8 +347,10 @@ class AenvProvider(E2BProvider):
         if workers <= 0:
             # Migrations to the same node serialize on the kernel's zone/LRU
             # locks, so the useful ceiling is one bind in flight per target
-            # NUMA node -- more workers just queue on the same node.
-            workers = max(1, numa_domain_count())
+            # NUMA node -- more workers just queue on the same node. Count only
+            # the nodes the deployment's cpuset root allows (a 4-node host
+            # confined to one socket has 2).
+            workers = max(1, numa_domain_count(getattr(self._config, "ccl_cpuset_root", None)))
         if workers <= 1 or len(states) == 1:
             for state in states:
                 self._bind_ccl(state)

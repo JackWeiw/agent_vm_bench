@@ -153,9 +153,16 @@ def detect_numa_domains(sysfs_root: Path) -> list[set[int]]:
     return list(_numa_node_map(sysfs_root).values())
 
 
-def numa_domain_count() -> int:
-    """Number of NUMA nodes on this host (0 when sysfs exposes none)."""
-    return len(detect_numa_domains(_SYSFS_ROOT))
+def numa_domain_count(cpuset_root: str | None = None, sysfs_root: Path | None = None) -> int:
+    """NUMA nodes a bind may target: all host nodes, or only those the
+    deployment's cpuset root allows (its cpuset.mems), when one is configured."""
+    node_map = _numa_node_map(_SYSFS_ROOT if sysfs_root is None else sysfs_root)
+    if cpuset_root:
+        root = Path(cpuset_root)
+        parent_mems = _cpuset_file(root, "cpuset.effective_mems") or _cpuset_file(root, "cpuset.mems")
+        if parent_mems:
+            return sum(1 for node in node_map if node in parent_mems)
+    return len(node_map)
 
 
 def detect_socket_domains(sysfs_root: Path) -> list[set[int]]:

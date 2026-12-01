@@ -42,6 +42,7 @@ from env_provider.aenv._ccl import (
     detect_socket_domains,
     format_cpu_list,
     get_ccl_cpu_affinity,
+    numa_domain_count,
     parse_cpu_list,
     reset_ccl_cache,
     select_ccl_domains,
@@ -230,6 +231,18 @@ def test_detect_l3_domains_missing_sysfs(tmp_path):
 def test_detect_numa_domains(tmp_path):
     root = _mk_sysfs(tmp_path, numa=KUNPENG_NUMA)
     assert detect_numa_domains(root) == [set(range(32)), set(range(32, 64))]
+
+
+def test_numa_domain_count_follows_parent_cpuset_mems(tmp_path):
+    # Auto worker count targets the nodes the deployment allows: a 4-node host
+    # confined to two nodes must report 2, not 4.
+    sysfs = _mk_sysfs(tmp_path / "sys", numa=["0-63", "64-127", "128-191", "192-255"])
+    root = tmp_path / "cpuset"
+    root.mkdir()
+    (root / "cpuset.mems").write_text("0-1\n", encoding="utf-8")
+
+    assert numa_domain_count(sysfs_root=sysfs) == 4
+    assert numa_domain_count(str(root), sysfs_root=sysfs) == 2
 
 
 def test_detect_socket_domains(tmp_path):
@@ -661,7 +674,7 @@ def test_create_all_binds_run_in_parallel(monkeypatch):
 def test_create_all_auto_workers_follow_numa_nodes(monkeypatch):
     # ccl_bind_workers=0 -> one worker per NUMA node: migrations to the same
     # node serialize on kernel zone/LRU locks, so more workers just queue.
-    monkeypatch.setattr("env_provider.aenv.numa_domain_count", lambda: 2)
+    monkeypatch.setattr("env_provider.aenv.numa_domain_count", lambda cpuset_root=None: 2)
     provider = _make_provider(monkeypatch, ccl_bind=True, total_count=4, ccl_bind_workers=0)
     barrier = threading.Barrier(2, timeout=10)
     calls: list[tuple[str, int]] = []
