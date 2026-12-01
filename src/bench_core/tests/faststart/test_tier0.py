@@ -33,9 +33,9 @@ def test_fake_smoke_verify_stateful_marks_checks(tmp_path):
             str(tmp_path),
         ]
     )
-    assert rc == 0
-    # The plain fake echoes commands, so marker reads never match: checks run
-    # and FAIL (the point here is that --verify-stateful exercises the check
-    # path end to end without crashing).
+    # The plain fake echoes commands, so marker reads never match: the stateful
+    # checks run and FAIL, strict mode invalidates those trials, and the run
+    # exits non-zero (CI-honest) with the reasons in trials.csv / report.txt.
+    assert rc == 1
     summaries = (tmp_path / "trials.csv").read_text(encoding="utf-8")
     assert "restore" in summaries

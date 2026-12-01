@@ -114,12 +114,20 @@ def load_suite(path: str | Path) -> SuiteConfig:
             operations[name] = [dict(body)]
         else:
             raise ValueError(f"operation {name!r}: body must be a mapping or a list of mappings")
+    isolation = raw.get("isolation", "auto")
+    if isolation not in ("auto", "process", "inprocess"):
+        raise ValueError(f"isolation must be auto|process|inprocess, got {isolation!r}")
     t = raw.get("timeouts") or {}
     v = raw.get("verification") or {}
+    default_mode = v.get("default_mode", "none")
+    if default_mode not in _VERIFY_VALUES:
+        # A typo like "sampl" would otherwise silently enable verification and,
+        # with strict, invalidate every trial.
+        raise ValueError(f"verification.default_mode must be one of {_VERIFY_VALUES}, got {default_mode!r}")
     return SuiteConfig(
         provider=raw.get("provider", "fake"),
         base_config=raw.get("base_config"),
-        isolation=raw.get("isolation", "auto"),
+        isolation=isolation,
         max_live=raw.get("max_live"),
         path=Path(path),
         readiness=_readiness(raw.get("readiness") or {}),
@@ -131,7 +139,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
             child_startup_sec=float(t.get("child_startup_sec", 60)),
         ),
         verification=Verification(
-            mode=v.get("default_mode", "none"),
+            mode=default_mode,
             samples=int(v.get("samples", 3)),
             strict=bool(v.get("strict", True)),
         ),
@@ -198,6 +206,11 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
     if any(c < 1 for c in concs):
         raise ValueError(f"{name}: concurrency must be >= 1")
 
+    hold_sec = body.get("hold_sec")
+    if hold_sec is not None and float(hold_sec) < 0:
+        # A negative dwell would raise from time.sleep deep inside the executor.
+        raise ValueError(f"{name}: hold_sec must be >= 0")
+
     if op.source.value == "none" and body.get("slots"):
         raise ValueError(f"{name}: slots must be 0 for source-less operations")
 
@@ -218,6 +231,8 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
             raise ValueError(f"{name}: replicas must be >= 1")
         if not _load_images(body, suite):
             raise ValueError(f"{name}: image_list_file or image_pattern+image_count must resolve to a non-empty list")
+        if body.get("rounds") is not None:
+            logger.warning("%s: rounds is ignored for multi_image (requests = images x replicas)", name)
 
     reqs = _one_or_list(body.get("requests"))
     rounds_set = body.get("rounds")
@@ -287,6 +302,15 @@ def expand_plan(
                     rounds = int(body.get("rounds", 1))
                     requests = req_value if req_value is not None else _requests_for(name, body, slots, rounds, suite)
                     if name == "restore" and body.get("restore_source") == "independent":
+                        # One source + snapshot per request: setup cost is O(requests).
+                        if requests >= 100:
+                            logger.warning(
+                                "%s: restore_source=independent with %d requests "
+                                "prepares %d source sandboxes + snapshots before the timed window",
+                                name,
+                                requests,
+                                requests,
+                            )
                         slots = requests
                     repeat_count = int(repeats if repeats is not None else body.get("repeats", 1))
                     for repeat in range(repeat_count):

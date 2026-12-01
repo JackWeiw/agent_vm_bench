@@ -75,7 +75,10 @@ operations:
     )
     out = tmp_path / "out-skip"
     rc = main(["--suite", str(suite), "--output-root", str(out)])
-    assert rc == 0
+    # The trial itself is invalid (the mock's exec returns empty stdout, so the
+    # driver probe never succeeds within the 1s readiness budget) -> the run
+    # completes but exits non-zero, CI-honest.
+    assert rc == 1
     assert (out / "trials.csv").exists()
     # The child must have actually run (not exited 0 silently): a real summary
     # with per-call rows and a lifetime record exists under the trial dir.
@@ -83,7 +86,23 @@ operations:
     assert summaries, "process-isolated child must write its own summary.json"
     summary = json.loads(summaries[0].read_text(encoding="utf-8"))
     assert summary["attempted"] == 2
+    assert summary["sandbox_count"] == 2
     assert (summaries[0].parent / "sandbox-lifetimes.jsonl").exists()
+    lifetimes = [
+        json.loads(line)
+        for line in (summaries[0].parent / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(lifetimes) == 2
+    assert all(entry["sandbox_id"] for entry in lifetimes)
+
+
+def test_child_payload_carries_profile_resources():
+    from bench_core.faststart.cli import _create_profile_for
+
+    profile = _create_profile_for({"template": "t", "image": "img", "resources": {"cpu": "2"}})
+    assert profile.template == "t"
+    assert profile.image == "img"
+    assert profile.resources == {"cpu": "2"}
 
 
 def test_run_trial_child_writes_summary(tmp_path):
@@ -108,8 +127,7 @@ def test_run_trial_child_writes_summary(tmp_path):
     assert summary["sandbox_count"] == 2
     assert (tmp_path / "sandbox-lifetimes.jsonl").exists()
     lifetimes = [
-        json.loads(line)
-        for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
+        json.loads(line) for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(lifetimes) == 2
     assert all(entry["alive_sec"] is not None for entry in lifetimes)

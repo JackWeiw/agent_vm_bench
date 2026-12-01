@@ -12,14 +12,22 @@ import subprocess
 from pathlib import Path
 
 
-def run_child(cmd: list[str], log_path: Path, timeout_sec: float, grace_sec: float = 30) -> int:
+def run_child(
+    cmd: list[str],
+    log_path: Path,
+    timeout_sec: float,
+    grace_sec: float = 30,
+    env: dict[str, str] | None = None,
+) -> int:
     """Run ``cmd`` with stdout/stderr teed into ``log_path``; bounded by terminate/grace/kill.
 
-    Returns the child's exit code (-1 when it had to be killed); never raises on
-    child failure -- the caller reads the summary and decides.
+    ``env`` replaces the inherited environment (the caller pins PYTHONPATH so
+    the child imports THIS checkout, not a site-installed shadow). Returns the
+    child's exit code (-1 when it had to be killed); never raises on child
+    failure -- the caller reads the summary and decides.
     """
     with open(log_path, "w", encoding="utf-8") as log:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
             proc.wait(timeout=timeout_sec)
         except subprocess.TimeoutExpired:

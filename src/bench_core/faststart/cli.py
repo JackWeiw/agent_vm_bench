@@ -85,11 +85,20 @@ def _int_list(value: str | None) -> list[int] | None:
     return [int(v) for v in vals] if vals else None
 
 
-def _estimate(plan: list[Trial]) -> dict:
-    """Rough plan size / live peak / request total (trials run serially, so peak = max)."""
+def _estimate(suite, plan: list[Trial]) -> dict:
+    """Rough plan size / live peak / request total (trials run serially, so peak = max).
+
+    Operations that keep their products (recycle off -- multi_image by default,
+    any op overridden) accumulate one live sandbox per REQUEST, not per worker:
+    the peak must count all of them or the --max-live guard undercounts.
+    """
     live = 0
     for trial in plan:
-        products = min(trial.requests, trial.concurrency)
+        op = OPERATIONS[trial.operation]
+        body = op_body(suite, trial)
+        recycle = body.get("recycle")
+        keeps_products = not (recycle if recycle is not None else op.default_recycle)
+        products = trial.requests if keeps_products else min(trial.requests, trial.concurrency)
         peak = trial.slots + products if trial.slots else products
         live = max(live, peak)
     requests = sum(t.requests for t in plan)
@@ -277,16 +286,14 @@ def main(argv: list[str] | None = None) -> int:
     if not plan:
         logger.error("plan is empty: check --operations/--profiles/--concurrency filters")
         return 2
-    estimate = _estimate(plan)
+    estimate = _estimate(suite, plan)
     if suite.max_live is not None and estimate["live_peak"] > suite.max_live:
         logger.error("estimated live peak %s exceeds max_live %s", estimate["live_peak"], suite.max_live)
         return 2
     out = Path(args.output_root or f"results/faststart/run-{time.strftime('%Y%m%d-%H%M%S')}")
     out.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(out / "plan.json", json.dumps([t.__dict__ for t in plan], indent=2, default=str) + "\n")
 
     matrix = _capability_matrix(suite, plan)
-    _preflight_semantics(suite, plan, provider_cls)
     supported = {name for name, info in matrix.items() if info["supported"]}
     unsupported = sorted({t.operation for t in plan} - supported)
     if unsupported:
@@ -295,6 +302,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         logger.warning("skipping unsupported operations for %s: %s", suite.provider, unsupported)
         plan = [t for t in plan if t.operation in supported]
+    # Preflight AFTER the skip filter: a restore preflight failure must not
+    # hard-fail a run whose restore trials were going to be skipped anyway.
+    _preflight_semantics(suite, plan, provider_cls)
+    # plan.json reflects what will actually run (post-filter).
+    _atomic_write_text(out / "plan.json", json.dumps([t.__dict__ for t in plan], indent=2, default=str) + "\n")
     write_capability_matrix(out / "capability-matrix.json", matrix)
     if args.estimate:
         logger.info("estimate: %s", estimate)
@@ -335,10 +347,34 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
             trial.concurrency,
             trial.requests,
         )
-        if trial.isolation is Isolation.PROCESS:
-            summary = _run_trial_subprocess(suite, trial, trial_dir, run_id, trial_id, args)
-        else:
-            summary = _run_trial_inprocess(suite, trial, trial_dir, run_id, trial_id)
+        try:
+            if trial.isolation is Isolation.PROCESS:
+                summary = _run_trial_subprocess(suite, trial, trial_dir, run_id, trial_id, args)
+            else:
+                summary = _run_trial_inprocess(suite, trial, trial_dir, run_id, trial_id)
+        except Exception as exc:  # noqa: BLE001 -- one broken trial must not lose the run's summaries
+            logger.error("trial %s crashed the driver: %s: %s", trial_id, type(exc).__name__, exc)
+            summary = {
+                "operation": trial.operation,
+                "profile": trial.profile,
+                "concurrency": trial.concurrency,
+                "requests": trial.requests,
+                "repeat": trial.repeat,
+                "attempted": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "api_sec": {},
+                "usable_sec": {},
+                "usable_native_fraction": 0.0,
+                "usable_fallback_count": 0,
+                "probe_count": 0,
+                "dispose_error_count": 0,
+                "sandbox_count": 0,
+                "throughput_ops_per_sec": None,
+                "valid": False,
+                "invalid_reason": f"driver_error: {type(exc).__name__}: {exc}"[:120],
+            }
+            summary.update(_cleanup_flags(suite))
         summaries.append(summary)
         if trial.operation == "multi_image" and (trial_dir / "ops.jsonl").exists():
             multi_rows.extend(_multi_rows_from_ops(trial_dir))
@@ -351,6 +387,7 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
     failed_trials = sum(1 for s in summaries if not s.get("valid"))
     if failed_trials:
         logger.warning("%d/%d trials invalid; see trials.csv / report.txt", failed_trials, len(summaries))
+        return 1
     return 0
 
 
@@ -371,6 +408,7 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "trial_id": trial_id,
         "template": suite.profiles[trial.profile].template,
         "image": suite.profiles[trial.profile].image,
+        "resources": suite.profiles[trial.profile].resources,
         "timeouts": trial.timeouts.__dict__,
         "readiness": trial.readiness.__dict__,
         "verification": trial.verification.__dict__,
@@ -381,6 +419,15 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "images": list(workload_for(suite, trial).images),
         "replicas": int(body.get("replicas", 1)),
     }
+
+
+def _cleanup_flags(suite) -> dict:
+    """scoped_cleanup / leak_risk for the summary: can this backend reap by tags at all?"""
+    try:
+        scoped = issubclass(_provider_class(suite.provider), ScopedCleanupCapable)
+    except Exception:  # noqa: BLE001 -- a broken provider import must not kill the run
+        scoped = False
+    return {"scoped_cleanup": scoped, "leak_risk": not scoped}
 
 
 def _scoped_cleanup(provider_name: str, suite, tags: dict) -> None:
@@ -413,6 +460,7 @@ def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tri
         trial_dir / "driver.log",
         trial.timeouts.trial_sec + trial.timeouts.child_startup_sec,
         trial.timeouts.interrupt_grace_sec,
+        env=env,
     )
     summary_path = trial_dir / "summary.json"
     if summary_path.exists():
@@ -420,6 +468,7 @@ def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tri
         summary["valid"] = bool(summary.get("valid")) and rc == 0
         if rc != 0 and summary.get("valid") is False:
             summary["invalid_reason"] = summary.get("invalid_reason") or f"child_exit_{rc}"
+        summary.update(_cleanup_flags(suite))
         return summary
     logger.error("trial %s: child exited rc=%s without a summary; reaping by tags", trial_id, rc)
     _scoped_cleanup(
@@ -446,6 +495,7 @@ def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tri
         "throughput_ops_per_sec": None,
         "valid": False,
         "invalid_reason": f"child_exit_{rc}",
+        **_cleanup_flags(suite),
     }
 
 
@@ -482,16 +532,19 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
         lifetimes=verbs.sandbox_lifetimes,
         verify_mode=trial.verification.mode,
     )
-    return aggregate_trials(
-        [result],
-        operation=trial.operation,
-        profile=trial.profile,
-        concurrency=trial.concurrency,
-        requests=trial.requests,
-        repeat=trial.repeat,
-        lifetimes=verbs.sandbox_lifetimes,
-        verify_mode=trial.verification.mode,
-    )
+    return {
+        **aggregate_trials(
+            [result],
+            operation=trial.operation,
+            profile=trial.profile,
+            concurrency=trial.concurrency,
+            requests=trial.requests,
+            repeat=trial.repeat,
+            lifetimes=verbs.sandbox_lifetimes,
+            verify_mode=trial.verification.mode,
+        ),
+        **_cleanup_flags(suite),
+    }
 
 
 def _multi_rows_from_ops(trial_dir: Path) -> list[dict]:
@@ -579,10 +632,10 @@ def _run_single(path: Path) -> int:
 
 
 def _create_profile_for(raw: dict):
-    """The child's boot profile from the resolved trial payload."""
+    """The child's boot profile from the resolved trial payload (resources included)."""
     from env_provider import CreateProfile
 
-    return CreateProfile(template=raw.get("template"), image=raw.get("image"))
+    return CreateProfile(template=raw.get("template"), image=raw.get("image"), resources=raw.get("resources"))
 
 
 if __name__ == "__main__":
