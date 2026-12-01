@@ -1,0 +1,481 @@
+"""Generic trial executor: SourcePool, bounded pump, dispose, opt-in verification.
+
+One executor drives every operation -- it contains no per-operation branches.
+The :data:`~bench_core.faststart.model.OPERATIONS` table says what each row
+needs (source shape, verb, dispose, hold, schedule); this module turns that
+into prepare -> pump -> verify -> teardown around a :class:`SourcePool`, which
+owns every resource the trial created and reaps it even on partial failure.
+
+Timelines are kept separate on purpose: ``setup_sec`` / ``teardown_sec`` /
+``verify_sec`` / ``dispose_sec`` never contaminate ``api_sec`` / ``usable_sec``.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+
+from bench_core.faststart.model import (
+    Dispose,
+    Hold,
+    Op,
+    OpRequest,
+    OpResult,
+    Readiness,
+    Source,
+    Status,
+    Timeouts,
+    TrialResult,
+    Verification,
+    VerifyCheck,
+    VerifyStatus,
+    Workload,
+)
+from bench_core.faststart.verbs import ProviderVerbs
+from env_provider import CreateProfile
+
+logger = logging.getLogger(__name__)
+
+# Marker file used by the opt-in verification checks (written during prepare,
+# checked inside the produced sandbox). A provider that "restores" without
+# carrying the filesystem state fails the check -- that is the point.
+MARKER_PATH = "/tmp/faststart-marker"
+
+
+# --------------------------------------------------------------------- markers
+def write_marker(verbs: ProviderVerbs, inst, token: str) -> None:
+    result = verbs.provider.exec(inst, f"sh -c 'printf {token} > {MARKER_PATH}'")
+    if result.exit_code != 0:
+        raise RuntimeError(f"marker write failed on {getattr(inst, 'id', '?')}: exit {result.exit_code}")
+
+
+def check_marker(verbs: ProviderVerbs, inst, token: str) -> bool:
+    result = verbs.provider.exec(inst, f"cat {MARKER_PATH}")
+    return result.exit_code == 0 and result.stdout.strip() == token
+
+
+# --------------------------------------------------------------------- SourcePool
+@dataclass
+class SourceSlot:
+    """One source slot: the running instance plus its checkpoint / pause state."""
+
+    slot: int
+    instance: object | None = None
+    snapshot_ref: str | None = None
+    paused: bool = False
+    consumed: bool = False  # source_uses=1 operations mark their slot after the call
+
+
+@dataclass
+class SourcePool:
+    """Ownership container for one trial's resources (sources, targets, checkpoints).
+
+    Teardown runs targets -> checkpoints -> sources so a recycled product never
+    lingers behind its source; every step is best-effort and returns the error
+    list instead of raising, so a mid-trial crash still unwinds cleanly.
+    """
+
+    slots: int
+    sources: list[SourceSlot] = field(default_factory=list)
+    targets: list[object] = field(default_factory=list)
+    checkpoints: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.sources = [SourceSlot(i) for i in range(self.slots)]
+
+    def source(self, slot: int) -> SourceSlot:
+        return self.sources[slot]
+
+    def add_target(self, target) -> None:
+        self.targets.append(target)
+
+    def add_checkpoint(self, ref: str) -> None:
+        self.checkpoints.append(ref)
+
+    def mark_consumed(self, slot: int) -> None:
+        if 0 <= slot < len(self.sources):
+            self.sources[slot].consumed = True
+
+    def teardown(self, verbs: ProviderVerbs, *, timeout_sec: float = 300, concurrency: int = 32) -> list[str]:
+        """Reap all tracked resources; returns error strings (never raises)."""
+        errors: list[str] = []
+
+        def _kill(target) -> None:
+            try:
+                verbs.kill(target)
+            except Exception as exc:  # noqa: BLE001 -- teardown is best-effort
+                errors.append(f"kill {getattr(target, 'id', target)}: {exc}")
+
+        if self.targets:
+            pool = ThreadPoolExecutor(max_workers=max(1, concurrency))
+            futures = [pool.submit(_kill, target) for target in self.targets]
+            try:
+                for future in as_completed(futures, timeout=max(0.001, timeout_sec)):
+                    future.result()
+            except TimeoutError:
+                errors.append(f"target teardown exceeded {timeout_sec}s; abandoning the rest")
+            finally:
+                pool.shutdown(wait=False)
+        for ref in reversed(self.checkpoints):
+            try:
+                verbs.delete_snapshot(ref)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"delete_snapshot {ref}: {exc}")
+        for slot in reversed(self.sources):
+            if slot.instance is not None:
+                try:
+                    verbs.kill(slot.instance)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"kill source slot {slot.slot}: {exc}")
+        self.targets.clear()
+        self.checkpoints.clear()
+        return errors
+
+
+# --------------------------------------------------------------------- prepare
+def prepare(source: Source, wl: Workload, verbs: ProviderVerbs, pool: SourcePool, token: str) -> None:
+    """Create (and checkpoint/pause) the source fleet; untimed, marker-stamped.
+
+    Raises on the first failed slot so run_trial can mark the trial invalid and
+    let teardown reap the sources that did get created.
+    """
+    for i in range(wl.slots):
+        result = verbs.create(i, i, origin="prepare")
+        inst = result.target
+        pool.source(i).instance = inst
+        if result.status is not Status.OK or inst is None:
+            raise RuntimeError(f"prepare failed for slot {i}: {result.error_type}: {result.error}")
+        if source is not Source.NONE:
+            write_marker(verbs, inst, token)
+        if source is Source.RUNNING_SNAPSHOT:
+            ref = verbs.provider.snapshot(inst)
+            pool.source(i).snapshot_ref = ref
+            pool.add_checkpoint(ref)
+        elif source is Source.PAUSED:
+            verbs.provider.pause(inst)
+            pool.source(i).paused = True
+    if source is Source.PAUSED and wl.hold_sec > 0:
+        # resume's Hold.PREPARE dwell: sources sit paused before the timed window.
+        time.sleep(wl.hold_sec)
+
+
+# --------------------------------------------------------------------- invoke / dispose
+def _invoke(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: SourcePool) -> OpResult:
+    slot = pool.source(req.slot) if 0 <= req.slot < len(pool.sources) else None
+    verb = op.verb
+    if verb.value == "create":
+        profile = CreateProfile(template=None, image=req.image) if req.image else None
+        return verbs.create(req.index, req.slot, profile=profile)
+    if verb.value == "snapshot":
+        return verbs.snapshot(req.index, slot.instance)
+    if verb.value == "restore":
+        return verbs.restore(req.index, slot.snapshot_ref, req.slot)
+    if verb.value == "rollback":
+        return verbs.rollback(req.index, slot.instance, slot.snapshot_ref)
+    if verb.value == "clone":
+        return verbs.clone(req.index, slot.instance, req.slot)
+    if verb.value == "pause":
+        result = verbs.pause(req.index, slot.instance)
+        pool.mark_consumed(req.slot)
+        return result
+    if verb.value == "resume":
+        result = verbs.resume(req.index, slot.instance)
+        pool.mark_consumed(req.slot)
+        return result
+    raise ValueError(f"unsupported verb: {verb}")
+
+
+def _classify_error(exc: Exception) -> Status:
+    if isinstance(exc, TimeoutError):
+        return Status.TIMEOUT
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if "connect" in text or "timeout" in text or "timed out" in text:
+        return Status.TRANSPORT
+    if "quota" in text or "rate limit" in text or "403" in text or "429" in text:
+        return Status.QUOTA
+    return Status.SERVER
+
+
+def _error_result(op: Op, req: OpRequest, wl: Workload, t0: float, exc: Exception) -> OpResult:
+    return OpResult(
+        operation=op.name,
+        profile="",
+        concurrency=wl.concurrency,
+        request=req.index,
+        slot=req.slot,
+        api_sec=time.perf_counter() - t0,
+        usable_sec=None,
+        usable_source=None,
+        probe_count=0,
+        probe_sec=0.0,
+        status=_classify_error(exc),
+        error_type=type(exc).__name__,
+        error=str(exc)[:200],
+        image=req.image,
+        replica=req.replica,
+        wave=req.wave,
+        batch_in_wave=req.batch_in_wave,
+    )
+
+
+def _register_for_teardown(op: Op, result: OpResult, pool: SourcePool) -> None:
+    """Track an undisposed product so teardown reaps it (fresh products only).
+
+    rollback/pause/resume return the SOURCE (already owned by the pool) -- those
+    are skipped, or teardown would kill the same sandbox twice.
+    """
+    if result.target is None:
+        return
+    if op.verb.value in ("create", "restore", "clone"):
+        pool.add_target(result.target)
+    elif op.verb.value == "snapshot":
+        pool.add_checkpoint(result.target)
+
+
+def _dispose(op: Op, result: OpResult, wl: Workload, verbs: ProviderVerbs, pool: SourcePool) -> OpResult:
+    """Recycle the product synchronously when the workload asks for it (independent timing)."""
+    recycle = wl.recycle if wl.recycle is not None else op.default_recycle
+    if result.status is not Status.OK or result.target is None or not recycle:
+        _register_for_teardown(op, result, pool)
+        return result
+    started = time.perf_counter()
+    try:
+        if op.dispose is Dispose.KILL:
+            verbs.kill(result.target)
+        elif op.dispose is Dispose.DELETE_SNAPSHOT:
+            verbs.delete_snapshot(result.target)
+        result.dispose_status = "ok"
+    except Exception:  # noqa: BLE001 -- dispose failure never fails the operation
+        result.dispose_status = "error"
+    result.dispose_sec = time.perf_counter() - started
+    return result
+
+
+def _apply(
+    op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: SourcePool, timeouts: Timeouts
+) -> OpResult:
+    t0 = time.perf_counter()
+    try:
+        result = _invoke(op, req, wl, verbs, pool)
+    except Exception as exc:  # noqa: BLE001 -- one failure must not abort the trial
+        logger.warning("[%s] request %d failed: %s: %s", op.name, req.index, type(exc).__name__, str(exc)[:120])
+        return _error_result(op, req, wl, t0, exc)
+    result.image = req.image
+    result.replica = req.replica
+    result.wave = req.wave
+    result.batch_in_wave = req.batch_in_wave
+    if result.status is Status.OK and result.api_sec + result.probe_sec > timeouts.request_sec:
+        result.status = Status.TIMEOUT
+        result.error_type = "request_watchdog"
+        result.error = f"request exceeded request_sec={timeouts.request_sec}"
+    return _dispose(op, result, wl, verbs, pool)
+
+
+# --------------------------------------------------------------------- pump
+def pump(
+    requests: list[OpRequest],
+    concurrency: int,
+    trial_deadline: float,
+    fn,
+) -> tuple[list[OpResult], bool]:
+    """Run the request list under a bounded pool; the trial deadline never raises.
+
+    Requests still pending when the deadline passes are synthesized as TIMEOUT
+    results (their futures cancelled), so the caller always receives exactly
+    one result per request and teardown can proceed. Returns
+    ``(results, timed_out)``.
+    """
+    if not requests:
+        return [], False
+    results: list[OpResult] = []
+    timed_out = False
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures: dict[Future, OpRequest] = {pool.submit(fn, req): req for req in requests}
+        pending = dict(futures)
+        try:
+            for future in as_completed(futures, timeout=max(0.001, trial_deadline - time.monotonic())):
+                req = futures[future]
+                try:
+                    results.append(future.result())
+                except Exception as exc:  # noqa: BLE001 -- _apply should not raise; never lose the request
+                    logger.warning("request %d crashed the worker: %s", req.index, exc)
+                    results.append(
+                        OpResult(
+                            operation="",
+                            profile="",
+                            concurrency=concurrency,
+                            request=req.index,
+                            slot=req.slot,
+                            api_sec=0.0,
+                            usable_sec=None,
+                            usable_source=None,
+                            probe_count=0,
+                            probe_sec=0.0,
+                            status=Status.SERVER,
+                            error_type=type(exc).__name__,
+                            error=str(exc)[:200],
+                            image=req.image,
+                            replica=req.replica,
+                            wave=req.wave,
+                            batch_in_wave=req.batch_in_wave,
+                        )
+                    )
+                pending.pop(future, None)
+        except TimeoutError:
+            timed_out = True
+            for future in pending:
+                future.cancel()
+            logger.warning(
+                "trial deadline hit with %d request(s) unfinished; they are recorded as timeout", len(pending)
+            )
+        # The pool context joins in-flight workers before we synthesize, so a
+        # straggler that actually finished still lands instead of double-reporting.
+        for future, req in pending.items():
+            if future.done() and not future.cancelled():
+                try:
+                    results.append(future.result())
+                    continue
+                except Exception:  # noqa: BLE001 -- synthesized below
+                    pass
+            results.append(
+                OpResult(
+                    operation="",
+                    profile="",
+                    concurrency=concurrency,
+                    request=req.index,
+                    slot=req.slot,
+                    api_sec=0.0,
+                    usable_sec=None,
+                    usable_source=None,
+                    probe_count=0,
+                    probe_sec=0.0,
+                    status=Status.TIMEOUT,
+                    error_type="trial_deadline",
+                    error="trial deadline exceeded before the request completed",
+                    image=req.image,
+                    replica=req.replica,
+                    wave=req.wave,
+                    batch_in_wave=req.batch_in_wave,
+                )
+            )
+    return results, timed_out
+
+
+# --------------------------------------------------------------------- verification
+def verify_trial(
+    op: Op,
+    wl: Workload,
+    results: list[OpResult],
+    verbs: ProviderVerbs,
+    verification: Verification,
+    token: str,
+) -> None:
+    """Opt-in correctness check (marker / restore+marker / resume+marker); untimed from api_sec."""
+    if verification.mode == "none" or op.verify_check is VerifyCheck.NONE:
+        return
+    targets = [r for r in results if r.status is Status.OK and r.target is not None]
+    if verification.mode == "sample":
+        targets = targets[: verification.samples]
+    if not targets:
+        return
+    started = time.perf_counter()
+    for result in targets:
+        try:
+            ok = _verify_one(op, result, verbs, token)
+        except Exception as exc:  # noqa: BLE001 -- a crashed check is a failed check
+            logger.warning("verify failed for request %d: %s", result.request, exc)
+            ok = False
+        result.verify_status = VerifyStatus.OK if ok else VerifyStatus.FAILED
+    per_result = (time.perf_counter() - started) / max(1, len(results))
+    for result in results:
+        result.verify_sec = per_result
+
+
+def _verify_one(op: Op, result: OpResult, verbs: ProviderVerbs, token: str) -> bool:
+    if op.verify_check is VerifyCheck.MARKER:
+        return check_marker(verbs, result.target, token)
+    if op.verify_check is VerifyCheck.RESTORE:
+        # snapshot op: restore the produced checkpoint, marker-check the copy, kill it.
+        ref = result.target
+        if not isinstance(ref, str):
+            return False
+        inst = verbs.provider.create_from_snapshot(
+            ref, 1_000_000 + result.request, metadata=verbs.tags, probe_ready=False
+        )
+        try:
+            verbs.record_created(inst, "verify")
+            return check_marker(verbs, inst, token)
+        finally:
+            try:
+                verbs.kill(inst)
+            except Exception:  # noqa: BLE001 -- teardown also reaps via targets? No: verify-only copy
+                logger.warning("verify restore copy %s could not be killed", getattr(inst, "id", "?"))
+    if op.verify_check is VerifyCheck.RESUME:
+        # pause op: resume the paused source (destroys the paused state), then marker-check.
+        verbs.resume(result.request, result.target)
+        return check_marker(verbs, result.target, token)
+    return False
+
+
+# --------------------------------------------------------------------- run_trial
+def _build_requests(op: Op, wl: Workload) -> list[OpRequest]:
+    return [OpRequest(index=i, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]
+
+
+def run_trial(
+    op: Op,
+    wl: Workload,
+    verbs: ProviderVerbs,
+    timeouts: Timeouts,
+    readiness: Readiness,
+    verification: Verification,
+) -> TrialResult:
+    """One trial: prepare -> pump -> verify -> teardown, with every phase timed separately."""
+    pool = SourcePool(wl.slots)
+    result = TrialResult()
+    token = f"faststart-{time.time_ns()}"
+    try:
+        setup_started = time.perf_counter()
+        try:
+            prepare(op.source, wl, verbs, pool, token)
+        except Exception as exc:  # noqa: BLE001 -- invalid trial; teardown reaps the partial sources
+            result.invalid_reason = f"prepare_failed: {type(exc).__name__}: {exc}"[:200]
+            return result
+        finally:
+            result.setup_sec = time.perf_counter() - setup_started
+        requests = _build_requests(op, wl)
+        deadline = time.monotonic() + timeouts.trial_sec
+        phase_started = time.perf_counter()
+        results, timed_out = pump(
+            requests, wl.concurrency, deadline, lambda req: _apply(op, req, wl, verbs, pool, timeouts)
+        )
+        result.results = results
+        result.phase_wall_sec = time.perf_counter() - phase_started
+        result.timed_out = timed_out
+    finally:
+        if op.hold is Hold.TEARDOWN and wl.hold_sec > 0:
+            # pause's Hold.TEARDOWN dwell: the fleet sits paused after the timed window.
+            time.sleep(wl.hold_sec)
+        verify_trial(op, wl, result.results, verbs, verification, token)
+        teardown_started = time.perf_counter()
+        teardown_errors = pool.teardown(verbs, timeout_sec=timeouts.teardown_sec)
+        result.teardown_sec = time.perf_counter() - teardown_started
+    if teardown_errors:
+        logger.warning("teardown left %d error(s): %s", len(teardown_errors), "; ".join(teardown_errors[:3]))
+    result.attempted = len(result.results)
+    result.succeeded = sum(1 for r in result.results if r.status is Status.OK)
+    result.failed = result.attempted - result.succeeded
+    valid = result.failed == 0 and not result.timed_out
+    if result.timed_out and result.invalid_reason is None:
+        result.invalid_reason = "trial_timeout"
+    if (
+        verification.mode != "none"
+        and verification.strict
+        and any(r.verify_status is VerifyStatus.FAILED for r in result.results)
+    ):
+        valid = False
+        if result.invalid_reason is None:
+            result.invalid_reason = "verification_failed"
+    result.valid = valid
+    return result
