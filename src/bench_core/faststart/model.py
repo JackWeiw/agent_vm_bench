@@ -235,6 +235,8 @@ SOURCE_VERBS: dict[Source, set[Verb]] = {
     Source.RUNNING_SNAPSHOT: {Verb.CREATE, Verb.SNAPSHOT, Verb.DELETE_SNAPSHOT, Verb.KILL},
     Source.PAUSED: {Verb.CREATE, Verb.PAUSE, Verb.KILL},
 }
+
+
 DISPOSE_VERBS: dict[Dispose, set[Verb]] = {
     Dispose.NONE: set(),
     Dispose.KILL: {Verb.KILL},
@@ -262,6 +264,22 @@ def requires(op: Op) -> tuple[type, ...]:
     """
     verbs = SOURCE_VERBS[op.source] | {op.verb} | DISPOSE_VERBS[op.dispose]
     return tuple(dict.fromkeys(VERB_CAPABILITY[v] for v in verbs))
+
+
+def image_waves(images: list[str], replicas: int, concurrency: int) -> list[list[OpRequest]]:
+    """multi_image's cold/warm schedule: wave 0 boots each image once (cold), later
+    waves fill in the remaining replicas (warm). Waves run serially; within a
+    wave, dispatch is bounded by ``concurrency``. ``batch_in_wave`` records the
+    dispatch batch for diagnostics only -- the cold/warm definition stays
+    ``wave == 0``.
+    """
+    return [
+        [
+            OpRequest(index=i, image=img, replica=r, wave=r, batch_in_wave=i // concurrency)
+            for i, img in enumerate(images)
+        ]
+        for r in range(replicas)
+    ]
 
 
 @dataclass(frozen=True)

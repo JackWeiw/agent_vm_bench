@@ -23,6 +23,7 @@ from bench_core.faststart.model import (
     OpRequest,
     OpResult,
     Readiness,
+    Schedule,
     Source,
     Status,
     Timeouts,
@@ -419,8 +420,13 @@ def _verify_one(op: Op, result: OpResult, verbs: ProviderVerbs, token: str) -> b
 
 
 # --------------------------------------------------------------------- run_trial
-def _build_requests(op: Op, wl: Workload) -> list[OpRequest]:
-    return [OpRequest(index=i, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]
+def _build_waves(op: Op, wl: Workload) -> list[list[OpRequest]]:
+    """The dispatch schedule: one flat wave, or multi_image's serial cold/warm waves."""
+    from bench_core.faststart.model import image_waves
+
+    if op.schedule is Schedule.IMAGE_WAVES and wl.images:
+        return image_waves(list(wl.images), wl.replicas, wl.concurrency)
+    return [[OpRequest(index=i, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]]
 
 
 def run_trial(
@@ -444,12 +450,20 @@ def run_trial(
             return result
         finally:
             result.setup_sec = time.perf_counter() - setup_started
-        requests = _build_requests(op, wl)
+        requests_per_wave = _build_waves(op, wl)
         deadline = time.monotonic() + timeouts.trial_sec
         phase_started = time.perf_counter()
-        results, timed_out = pump(
-            requests, wl.concurrency, deadline, lambda req: _apply(op, req, wl, verbs, pool, timeouts)
-        )
+        results: list[OpResult] = []
+        timed_out = False
+        for wave in requests_per_wave:
+            wave_results, wave_timed_out = pump(
+                wave, wl.concurrency, deadline, lambda req: _apply(op, req, wl, verbs, pool, timeouts)
+            )
+            results.extend(wave_results)
+            timed_out = wave_timed_out
+            if timed_out:
+                # The trial deadline is gone; later waves must not dispatch.
+                break
         result.results = results
         result.phase_wall_sec = time.perf_counter() - phase_started
         result.timed_out = timed_out

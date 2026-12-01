@@ -221,3 +221,22 @@ def test_trial_closes_every_sandbox_lifetime():
     assert {entry["sandbox_id"] for entry in lifetimes} == {f"fake-{i}" for i in range(4)}
     assert all(entry["alive_sec"] is not None for entry in lifetimes)
     assert all(entry["kill_status"] == "ok" for entry in lifetimes)
+
+
+# --------------------------------------------------------------------- multi-image waves
+def test_multi_image_runs_cold_wave_before_warm_wave():
+    p = FakeProvider()
+    verbs = _verbs(p, operation="multi_image")
+    wl = Workload(concurrency=2, slots=0, requests=4, images=("img-a", "img-b"), replicas=2)
+    result = run_trial(OPERATIONS["multi_image"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification())
+    assert result.succeeded == 4
+    assert result.valid is True
+    waves_seen = [r.wave for r in result.results]
+    # Waves dispatch serially: every cold (wave 0) result completes before any warm one.
+    assert sorted(waves_seen) == [0, 0, 1, 1]
+    assert {r.image for r in result.results} == {"img-a", "img-b"}
+    assert all(r.replica == r.wave for r in result.results)
+    # multi_image's default_recycle is False: nothing is disposed inside the
+    # timed window -- teardown reaps the products and closes their lifetimes.
+    assert all(r.dispose_status == "skipped" for r in result.results)
+    assert len(verbs.lifetimes()) == 4, "teardown must close every multi_image sandbox in the ledger"

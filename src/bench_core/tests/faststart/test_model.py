@@ -76,3 +76,15 @@ def test_workload_defaults() -> None:
     assert wl.recycle is None
     assert wl.verify == "none"
     assert wl.images == ()
+
+
+def test_image_waves_first_wave_is_one_per_image():
+    from bench_core.faststart.model import image_waves
+
+    waves = image_waves(["a", "b"], replicas=2, concurrency=10)
+    assert [w[0].replica for w in waves] == [0, 1]
+    assert [len(w) for w in waves] == [2, 2]
+    # wave 0 is the cold boot of each image; wave 1 fills the second replica.
+    assert all(req.wave == 0 for req in waves[0])
+    assert all(req.image == "b" for req in waves[0] if req.index == 1)
+    assert waves[0][0].batch_in_wave == 0
