@@ -104,6 +104,25 @@ class SandboxInstance:
     template: str | None = None  # concrete backend template this sandbox was created with
 
 
+@dataclass(frozen=True)
+class CreateProfile:
+    """What to boot: an E2B-style template, an OCI image, and/or provider resources.
+
+    ``faststart-bench`` resolves a suite profile into one of these; providers
+    pick the fields they natively understand (``supported_profile_fields``
+    declares which) and must fail fast on fields they cannot honor -- a
+    silently dropped resource spec would measure the wrong shape.
+    ``template`` wins for the E2B/AENV family, ``image`` for the OCI family
+    (CubeSandbox / SandboxSched / docker); when both are set the provider
+    decides and records the resolved value on ``SandboxInstance.template``.
+    """
+
+    label: str = ""
+    template: str | None = None
+    image: str | None = None
+    resources: Mapping[str, str] | None = None  # e.g. {"cpu": "2", "memory": "4Gi"}
+
+
 @runtime_checkable
 class LifecycleCapable(Protocol):
     """Provider that can pause (memory-snapshot) and resume (restore) a sandbox.
@@ -135,7 +154,13 @@ class EphemeralCapable(Protocol):
     """
 
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
         ...
 
@@ -157,6 +182,75 @@ class SnapshotSizeCapable(Protocol):
         ...
 
 
+@runtime_checkable
+class CheckpointCapable(Protocol):
+    """Provider with persistent checkpoints: snapshot / restore / delete.
+
+    ``snapshot`` takes a running sandbox and returns an opaque ref once the
+    checkpoint can be restored from (async backends wait internally). The
+    source keeps running; :meth:`CheckpointCapable.create_from_snapshot`
+    creates a NEW sandbox from the ref -- unlike pause/resume, which revert the
+    SAME sandbox in place. ``create_from_snapshot`` honours the same
+    ``profile``/``metadata``/``probe_ready`` contract as ``create_one``.
+    """
+
+    def snapshot(self, inst: SandboxInstance) -> str:
+        ...
+
+    def create_from_snapshot(
+        self,
+        snapshot_ref: str,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        ...
+
+    def delete_snapshot(self, snapshot_ref: str) -> None:
+        ...
+
+
+@runtime_checkable
+class RollbackCapable(Protocol):
+    """Provider that can revert a RUNNING sandbox in place to a checkpoint."""
+
+    def rollback(self, inst: SandboxInstance, snapshot_ref: str) -> None:
+        ...
+
+
+@runtime_checkable
+class CloneCapable(Protocol):
+    """Provider that can fork a running sandbox into a new sandbox."""
+
+    def clone(
+        self,
+        inst: SandboxInstance,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        ...
+
+
+@runtime_checkable
+class ScopedCleanupCapable(Protocol):
+    """Provider that can reap only the resources whose metadata matches ``tags``.
+
+    ``faststart-bench`` stamps every sandbox it creates with
+    ``{"managed_by": "faststart-bench", "run_id": ..., "trial_id": ...}``;
+    providers implementing this protocol can scope a cleanup to one trial
+    after a crashed/killed child process. Providers without it fall back to
+    the executor's tracked kills only, and the run records ``leak_risk``.
+    """
+
+    def cleanup_managed(self, tags: Mapping[str, str]) -> int:
+        ...
+
+
 class EnvironmentProvider(ABC):
     """Contract a sandbox backend implements so the benchmark kernel can drive it.
 
@@ -171,6 +265,18 @@ class EnvironmentProvider(ABC):
     # Host VMM process family for vm_monitor auto-enable (None = this backend has no VMM to sample).
     # e2b/aenv -> "firecracker"; docker/fake -> None. Read by bench_core.MonitorController.
     vmm_type: str | None = None
+
+    # --- faststart-bench capability semantics (class-level; inspect without constructing) ---
+    # "Supported" is not "same semantics": the matrix records these kinds alongside
+    # latencies instead of ranking across them. Safe defaults keep providers that
+    # know nothing about faststart honest (unknown kind, no resource support).
+    supported_profile_fields: frozenset[str] = frozenset({"template"})
+    resources_supported: bool = False
+    snapshot_kind: str = "unknown"  # memory | disk | metadata | unknown
+    restore_kind: str = "unknown"  # memory | disk | rebuild | unknown
+    clone_kind: str = "unknown"  # cow | copy | rebuild | unknown
+    pause_kind: str = "unknown"  # vm_suspend | process_freeze | checkpoint | unknown
+    concurrent_restore_same_snapshot: bool = False  # gates restore_source=shared preflight
 
     # ------------------------------------------------------------------ lifecycle
     @abstractmethod
@@ -301,4 +407,9 @@ __all__ = [
     "EphemeralCapable",
     "SnapshotSizeCapable",
     "ProviderConfigError",
+    "CreateProfile",
+    "CheckpointCapable",
+    "RollbackCapable",
+    "CloneCapable",
+    "ScopedCleanupCapable",
 ]
