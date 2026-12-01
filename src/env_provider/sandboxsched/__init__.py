@@ -33,6 +33,7 @@ from bench_core.config import KernelConfig
 from env_provider import (
     CommandResult,
     CreationMetrics,
+    CreateProfile,
     EnvironmentProvider,
     SandboxInstance,
     SandboxStatus,
@@ -82,6 +83,18 @@ class SandboxSchedProvider(EnvironmentProvider):
     # E2B runtime supports pause/resume/snapshot -> lifecycle is the natural
     # default (mirrors aenv). containerd has no pause -> use exec_only there.
     default_replay_mode = "lifecycle"
+
+    # --- faststart capability semantics ---
+    # template/image both resolve to the Sandbox.create image ref; resource
+    # specs flow through per-call. Checkpoints are server-side disk snapshots
+    # (SnapshotInfo), restorable concurrently by snapshot id.
+    supported_profile_fields = frozenset({"template", "image", "resources"})
+    resources_supported = True
+    snapshot_kind = "disk"
+    restore_kind = "disk"
+    clone_kind = "unknown"
+    pause_kind = "vm_suspend"
+    concurrent_restore_same_snapshot = True
 
     def __init__(self, kernel_config: KernelConfig, config: Config, stop_event: threading.Event) -> None:
         self._kernel_config = kernel_config
@@ -237,36 +250,94 @@ class SandboxSchedProvider(EnvironmentProvider):
 
     # ------------------------------------------------------------------ ephemeral (EphemeralCapable)
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
-        """Create a single sandbox on demand (trajectory mode, EphemeralCapable).
+        """Create a single sandbox on demand (trajectory mode / faststart create).
 
         Mirrors the single-sandbox path of ``_create_batch_concurrent``: build a
-        state, run ``_create_single`` (forwarding ``metadata`` + ``template``),
-        populate ``_slot_templates`` so ``_to_instance`` stamps the resolved
-        template onto ``SandboxInstance.template``, run the base readiness
-        probe, and map the result via ``_apply_ready`` -- so timing is
-        consistent with ``create_all``.
+        state, run ``_create_single`` (forwarding ``metadata`` + resolved
+        template/image), populate ``_slot_templates``, run the base readiness
+        probe unless ``probe_ready=False`` (faststart probes itself so
+        ``usable_sec`` is not quantized by the backend's poll interval), and
+        map the result via ``_apply_ready``.
         """
+        resolved = (profile.template or profile.image) if profile is not None else template
+        resource = profile.resources if profile is not None else None
+        return self._create_via_manager(
+            index, template=resolved, metadata=metadata, snapshot_id=None, resource=resource, probe_ready=probe_ready
+        )
+
+    def _create_via_manager(
+        self,
+        index: int,
+        *,
+        template: str | None,
+        metadata: dict[str, str] | None,
+        snapshot_id: str | None,
+        resource: dict | None,
+        probe_ready: bool,
+    ) -> SandboxInstance:
+        """Shared single-sandbox path for create_one / create_from_snapshot."""
         mgr = self.manager
         state = mgr._new_state(index)
         mgr._states[index] = state
-        result = mgr._create_single(state, metadata=metadata, template=template)
+        result = mgr._create_single(
+            state, metadata=metadata, template=template, snapshot_id=snapshot_id, resource=resource
+        )
         label = f"{mgr._noun}{index}"
         if result["success"]:
             mgr._slot_templates[index] = result.get("template")
-            ready = mgr._ready_checker().check(
-                mgr._handle_of(state),
-                self._kernel_config.workflow_type,
-                label,
-            )
-            mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
         else:
             state.creation_metrics.status = BackendSandboxStatus.FAILED
             state.creation_metrics.error_msg = result["error"]
             state.is_alive = False
             raise RuntimeError(f"create_one({index}) failed: {result['error']}")
         return self._to_instance(state)
+
+    # ------------------------------------------------------------------ checkpoint (CheckpointCapable)
+    def snapshot(self, inst: SandboxInstance) -> str:
+        """Checkpoint a running sandbox; returns the SnapshotInfo id once restorable."""
+        state = self.manager.sandbox_states.get(inst.index)
+        if state is None or state.sandbox_obj is None:
+            raise RuntimeError(f"No sandboxsched handle for sandbox index {inst.index}")
+        info = self.manager.submit(state.sandbox_obj.create_snapshot())
+        return str(getattr(info, "id", "") or "")
+
+    def create_from_snapshot(
+        self,
+        snapshot_ref: str,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Restore a checkpoint into a NEW sandbox (the SDK takes image=None with a snapshot id)."""
+        return self._create_via_manager(
+            index,
+            template=None,
+            metadata=metadata,
+            snapshot_id=snapshot_ref,
+            resource=profile.resources if profile is not None else None,
+            probe_ready=probe_ready,
+        )
+
+    def delete_snapshot(self, snapshot_ref: str) -> None:
+        """Delete one checkpoint through the control plane."""
+        self.manager.delete_snapshot(snapshot_ref)
+
+    def cleanup_managed(self, tags) -> int:
+        """Scoped reap (ScopedCleanupCapable): kill only sandboxes whose metadata matches ``tags``."""
+        return self.manager.cleanup_managed(tags)
 
     def kill_one(self, inst: SandboxInstance) -> None:
         """Tear down a single sandbox (trajectory mode, EphemeralCapable).
