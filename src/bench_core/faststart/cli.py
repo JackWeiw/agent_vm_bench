@@ -144,6 +144,11 @@ def _build_provider(name: str, suite):
             # (mirrors _load_images), not the driver's CWD.
             base = suite.path.parent / suite.base_config
         raw = yaml.safe_load(base.read_text(encoding="utf-8")) or {}
+    # Provider blocks may also live directly in the suite YAML (the
+    # self-contained form the shipped suites use); inline wins over base.
+    from bench_core.bench import _PROVIDERS
+
+    raw.update({key: value for key, value in suite.raw.items() if key in _PROVIDERS})
     provider = build_provider(name, cfg, raw)
     # The bench kernel calls prepare_env() before any provider use (it exports
     # the E2B_*/OPEN_SANDBOX_* credentials and validates the backend config) --

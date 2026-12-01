@@ -71,6 +71,7 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 |---|---|---|
 | fake | 全部 8 个 | 无（Tier 0） |
 | aenv（本机 :8000，已实测） | create、pause、resume | key 在 `~/.e2b/config.json`；模板用本部署快照 ID |
+| aenv-go（仅 gitcode 主线携带） | 同 aenv（继承其实现，faststart 直接可用） | 先编译 Go worker：`bash go-client/build.sh` |
 | sandboxsched | create、snapshot、restore、pause、resume、multi_image | OpenSandbox 服务器地址（`domain:`）、`sandbox_group`、真实镜像引用；SDK `opensandbox==1.2.0` |
 | docker | create、multi_image | 本地有镜像（fetch-image 流水线）；SDK `docker` |
 | e2b（云） | create | 真实 access token |
@@ -108,14 +109,20 @@ operations:
   resume: {concurrency: [1, 5, 10], hold_sec: 10}
 ```
 
-内置套件：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`suite-aenv.yaml`（本机真实 AENV，开箱即跑）、`suite-swe.yaml`（全量扫描形态，改 provider 后用）。
+内置套件只有两个，都是**自包含**的（provider 连接块直接写在 suite 里，不需要别的文件）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite-aenv.yaml`（本机真实 AENV，开箱即跑）。
 
 ---
 
 ## 4. suite YAML 结构
 
 ```yaml
-base_config: config/common/faststart.yaml  # provider 连接块在这里（相对本 suite 文件解析）
+# provider 连接块直接写在 suite 里（推荐，一个文件自包含）：
+aenv:
+  template: "01a21250-…"                   # 本部署的模板（快照 ID，见第 7 节）
+  env:
+    E2B_API_URL: "http://localhost:8000"      # 控制面
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 数据面（envd 代理）
+
 provider: aenv                             # 用哪个后端
 isolation: auto                            # auto | process | inprocess
 max_live: null                             # 估算存活峰值超限就 fail-fast
@@ -192,7 +199,7 @@ results/<run>/
 
 驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致：
 
-- **aenv（本机 :8000）**：`E2B_API_URL` 是控制面、`E2B_SANDBOX_URL` 是数据面（envd 代理），**两个都要指**。真实 key 放 `~/.e2b/config.json`（`{"teamApiKey": "e2b_..."}`）——yaml 里的占位符会被视为未设置并回退到该文件，真实凭证不进仓库。
+- **aenv（本机 :8000）**：`E2B_API_URL` 是控制面、`E2B_SANDBOX_URL` 是数据面（envd 代理），**两个都要指**。模板名：本实例未注册任何模板名，create 直接认快照 ID（`openclaw-coding-python-v1` 属于另一套部署）——想用名字需先在服务端构建模板。真实 key 放 `~/.e2b/config.json`（`{"teamApiKey": "e2b_..."}`）——yaml 里的占位符会被视为未设置并回退到该文件，真实凭证不进仓库。
 - **SDK 版本钉死**：`e2b==2.46.0`（2.47+ 改了 create 形状、对 AENV 会 405）、`opensandbox==1.2.0`。运行解释器必须装有所选 provider 的 SDK——缺了会快速报错 `mock sandbox id ... install 'e2b==2.46.0'`，不会测出垃圾数据。
 - **sandboxsched**：`domain: "<host>:<port>"` 必须指向可达的 OpenSandbox 服务器（默认 `localhost:8080`，本机没有）；`sandbox_group` 必填；鉴权用 shell 的 `OPEN_SANDBOX_API_KEY` 或块内 `api_key:`。
 - 每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`；实现 `cleanup_managed` 的后端（sandboxsched）可用它精确回收本 run 的资源。

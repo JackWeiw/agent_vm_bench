@@ -1,14 +1,27 @@
-# faststart-bench against the real AENV backend on this host
-# (server on :8000; API key via ~/.e2b/config.json teamApiKey).
+# faststart-bench against the real AENV backend on this host.
 #
-#   faststart-bench --suite config/faststart/suite-aenv.yaml
+#   PYTHONPATH=src python3 -m bench_core.faststart.cli --suite config/faststart/suite-aenv.yaml
 #
-# aenv supports create / pause / resume (no checkpoint/clone API) -- the
-# capability matrix skips anything else. Scale requests/concurrency up only
-# after a 4-request pass looks sane.
-base_config: config/common/faststart.yaml
+# Self-contained: the aenv connection block lives right here. The API key is
+# NOT in this file -- it comes from ~/.e2b/config.json (teamApiKey); the
+# placeholders below are treated as unset and fall back to it.
+#
+# aenv supports create / pause / resume (no checkpoint/clone API). Scale
+# requests/concurrency up only after the shipped small pass looks sane.
 provider: aenv
 isolation: auto
+
+aenv:
+  template: "01a21250-1fd9-7981-9e99-e3a19001eb86"  # this deployment's built template (an AENV snapshot id)
+  create_timeout: 86400
+  sandbox_ids_file: "sandboxs_faststart_aenv.txt"
+  env:
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+    E2B_API_KEY: "your_e2b_api_key_here"      # placeholder -> ~/.e2b/config.json fallback
+    E2B_DOMAIN: "e2b.app"
+    E2B_API_URL: "http://localhost:8000"      # AENV control plane on this host
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # AENV data plane (envd proxy)
+
 readiness:
   interval_start_ms: 100
   interval_max_ms: 1000
@@ -19,8 +32,10 @@ timeouts:
   teardown_sec: 120
   interrupt_grace_sec: 15
   child_startup_sec: 60
+
 profiles:
-  s1: {template: "01a21250-1fd9-7981-9e99-e3a19001eb86"}  # this deployment only built template (a snapshot id)
+  s1: {template: "01a21250-1fd9-7981-9e99-e3a19001eb86"}
+
 operations:
   create: {concurrency: [1, 2], requests: [4]}
   pause: {concurrency: [1], hold_sec: 5}

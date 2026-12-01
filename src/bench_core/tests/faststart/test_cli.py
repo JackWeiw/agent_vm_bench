@@ -120,7 +120,8 @@ def test_run_trial_child_writes_summary(tmp_path):
     assert summary["sandbox_count"] == 2
     assert (tmp_path / "sandbox-lifetimes.jsonl").exists()
     lifetimes = [
-        json.loads(line) for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
+        json.loads(line)
+        for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(lifetimes) == 2
     assert all(entry["alive_sec"] is not None for entry in lifetimes)
@@ -175,7 +176,7 @@ def test_build_provider_exports_provider_env(tmp_path, monkeypatch):
 
     base = tmp_path / "base.yaml"
     base.write_text(
-        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://marker-host:1234"\n',
+        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://marker-host:1234\"\n",
         encoding="utf-8",
     )
     suite = SuiteConfig(provider="aenv", base_config=str(base))
@@ -194,7 +195,6 @@ def test_shipped_suites_dry_run_clean(tmp_path):
     for suite, provider in (
         ("config/faststart/smoke.yaml", "fake"),
         ("config/faststart/suite-aenv.yaml", "aenv"),
-        ("config/faststart/suite-swe.yaml", "sandboxsched"),
     ):
         out = tmp_path / suite.replace("/", "_")
         rc = main(["--suite", suite, "--provider", provider, "--dry-run", "--output-root", str(out)])
@@ -211,7 +211,7 @@ def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
     from bench_core.faststart.config import SuiteConfig
 
     (tmp_path / "base.yaml").write_text(
-        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://rel-host:1234"\n',
+        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://rel-host:1234\"\n",
         encoding="utf-8",
     )
     suite = SuiteConfig(provider="aenv", base_config="base.yaml", path=tmp_path / "suite.yaml")

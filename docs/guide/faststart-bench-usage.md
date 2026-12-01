@@ -71,6 +71,7 @@ Unsupported operations are **skipped automatically** (WARNING; `--strict` fails 
 |---|---|---|
 | fake | all 8 | nothing (Tier 0) |
 | aenv (this host :8000, live-verified) | create, pause, resume | key in `~/.e2b/config.json`; template = this deployment's snapshot id |
+| aenv-go (gitcode mainline only) | same as aenv (inherits it, faststart-ready) | build the Go worker first: `bash go-client/build.sh` |
 | sandboxsched | create, snapshot, restore, pause, resume, multi_image | a reachable OpenSandbox server (`domain:`), `sandbox_group`, real image refs; SDK `opensandbox==1.2.0` |
 | docker | create, multi_image | the image locally (fetch-image pipeline); SDK `docker` |
 | e2b (cloud) | create | a real access token |
@@ -109,14 +110,20 @@ operations:
   resume: {concurrency: [1, 5, 10], hold_sec: 10}
 ```
 
-Shipped suites: `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake), `suite-aenv.yaml` (the real local AENV backend, ready to run), `suite-swe.yaml` (the full sweep shape — switch the provider).
+Shipped suites (both **self-contained** — the provider connection block lives inside the suite, no extra file): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite-aenv.yaml` (the real local AENV backend, ready to run).
 
 ---
 
 ## 4. Suite YAML anatomy
 
 ```yaml
-base_config: config/common/faststart.yaml  # provider connection blocks (resolved relative to THIS suite file)
+# the provider connection block lives directly in the suite (recommended):
+aenv:
+  template: "01a21250-…"                   # this deployment's template (a snapshot id, see §7)
+  env:
+    E2B_API_URL: "http://localhost:8000"      # control plane
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # data plane (envd proxy)
+
 provider: aenv                             # which backend
 isolation: auto                            # auto | process | inprocess
 max_live: null                             # fail fast when the estimated live peak exceeds this
@@ -193,7 +200,7 @@ Timing calibers (never mixed): `api_sec` = the bare provider call; `usable_sec` 
 
 The driver runs the provider's `prepare_env()` before any SDK call (same as `bench-core`), so credentials and endpoints flow exactly as they do there:
 
-- **aenv (this host :8000)**: `E2B_API_URL` is the control plane, `E2B_SANDBOX_URL` the data plane (envd proxy) — **both must point at the server**. Real key: `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo.
+- **aenv (this host :8000)**: `E2B_API_URL` is the control plane, `E2B_SANDBOX_URL` the data plane (envd proxy) — **both must point at the server**. Template names: this instance registers none — create resolves the snapshot id directly (`openclaw-coding-python-v1` belongs to a different deployment); build a template on the server first if you want a name. Real key: `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo.
 - **SDK versions are pinned** (`pyproject.toml`): `e2b==2.46.0` (2.47+ changed the create shape and gets 405s from AENV), `opensandbox==1.2.0`. The interpreter running `faststart-bench` needs the selected provider's SDK — if it is missing, the provider silently falls back to its import mock and faststart **fails fast** with `mock sandbox id ... install 'e2b==2.46.0'` instead of measuring garbage.
 - **sandboxsched**: `domain: "<host>:<port>"` must point at a reachable OpenSandbox server (default `localhost:8080` — none runs locally); `sandbox_group` is REQUIRED; auth via `OPEN_SANDBOX_API_KEY` in the shell or `api_key:` in the block.
 - Every sandbox is created with metadata `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`; backends implementing `cleanup_managed` (sandboxsched) can reap exactly this run's resources with it.
