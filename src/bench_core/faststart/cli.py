@@ -19,6 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from bench_core.faststart.artifacts import (
+    _trial_row,
     aggregate_trials,
     sandbox_rows_for_trial,
     sandbox_stats_rows,
@@ -232,9 +233,15 @@ def _median_of(entries: list[dict], key: str) -> float | None:
 
 
 def _suite_summary_rows(summaries: list[dict]) -> list[dict]:
-    """Median across repeats per (operation, profile, concurrency) -- the suite-level view."""
+    """Median across repeats per (operation, profile, concurrency) -- the suite-level view.
+
+    ``summaries`` are the raw aggregate dicts; the latency keys live on the
+    flattened trial row (``_trial_row``), so flatten first or the median
+    columns read keys that never exist.
+    """
+    flat = [_trial_row(s) for s in summaries]
     groups: dict[tuple, list[dict]] = defaultdict(list)
-    for s in summaries:
+    for s in flat:
         groups[(s["operation"], s.get("profile", ""), s["concurrency"])].append(s)
     rows = []
     for (operation, profile, concurrency), group in sorted(groups.items()):

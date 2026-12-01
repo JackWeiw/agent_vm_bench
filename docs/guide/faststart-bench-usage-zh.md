@@ -13,11 +13,11 @@ cd /tmp/faststart-bench-wt        # 分支所在工作树（或任意检出本�
 
 # ① 看计划：不构造 provider、不连后端、不建任何资源
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite-aenv.yaml --dry-run
+  --suite config/faststart/suite.yaml --dry-run
 
 # ② 跑真实后端（本机 AENV 服务，4 个 trial，约 15 秒）
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite-aenv.yaml --output-root results/fs-aenv
+  --suite config/faststart/suite.yaml --output-root results/fs-aenv
 
 # ③ 看结果：每个沙箱的创建/可用/存活时间
 column -s, -t < results/fs-aenv/sandboxes.csv | less -S
@@ -31,7 +31,7 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-sandbox-stats.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列）
+sandbox-stats.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列；下面列名有删节，真实列名形如 create_sec_p50）
 operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
 create     s1       1            0.017       0.229       0.229       0.028       0.1
 pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
@@ -51,7 +51,7 @@ create  s1  c=1  ok=4/4 tps=6.827 valid=True
 | 层 | 命令 | 验证什么 |
 |---|---|---|
 | **Tier 0：fake** | `--suite config/faststart/smoke.yaml --provider fake` | 工具链本身。无 SDK、秒级、8 个操作全跑 |
-| **Tier 1：真实小流量** | `--suite config/faststart/suite-aenv.yaml` | 真后端链路通（凭证/端点/探测/回收），4 个 trial |
+| **Tier 1：真实小流量** | `--suite config/faststart/suite.yaml` | 真后端链路通（凭证/端点/探测/回收），4 个 trial |
 | **Tier 2：放大** | 改 suite 里的 `concurrency`/`requests` 后重跑 | 退化曲线。先 `--estimate` 看规模，必要时 `--max-live N` 设峰值守卫 |
 
 放大前建议先 `--estimate`：它打印 trial 数、live 峰值、总请求数，不碰后端。`--max-live 50` 表示估算峰值超过 50 个存活沙箱就直接拒绝（保护后端）。
@@ -98,12 +98,17 @@ operations:
     concurrency: [1, 5, 20, 50]
     requests:    [20, 100]
 
-  # 多镜像冷/热：第 0 波每个镜像起 1 个（cold=首次拉取解压），
-  # 后续波补副本（warm=走缓存）。波间串行，波内限并发。
+  # 多镜像冷/热：算术很直白——总沙箱数 = 镜像数 × replicas；
+  # 第 0 波每个镜像起 1 个（cold=首次拉取解压），第 1..R-1 波每波补一批
+  # （warm=走缓存）。波与波串行，**同一时刻在飞的最多 concurrency 个**，
+  # 所有沙箱都活到 teardown 一起回收（recycle 默认关）→ live 峰值 = 镜像数 × replicas。
   multi_image:
     - image_list_file: images.txt         # 一行一个镜像；或用 image_pattern+image_count
       replicas: 8                         # 每镜像共起 8 个
       concurrency: 160
+  # 例：2 镜像 × 2 副本、concurrency 2 → 共 4 个沙箱；
+  #   波 0 同时起 2 个（img-a/img-b 各 1，cold），波 0 全部完成后
+  #   波 1 再起 2 个（warm），任意时刻在飞 ≤ 2。
 
   # 检查点：repeats 是"整个 trial 重复 5 次"（结果取中位数）
   snapshot: {concurrency: [1, 50, 100], repeats: 5}
@@ -115,7 +120,7 @@ operations:
   resume: {concurrency: [1, 5, 10], hold_sec: 10}
 ```
 
-内置套件只有两个，都是**自包含**的（provider 连接块直接写在 suite 里，不需要别的文件）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite-aenv.yaml`（本机真实 AENV，开箱即跑）。
+内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测）。`results/` 是本地产物目录，不要提交。
 
 ---
 
@@ -201,14 +206,78 @@ results/<run>/
 
 ---
 
-## 7. 对接真实后端
+## 7. 对接真实后端：各 provider 的配置块（复制即用）
 
-驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致：
+驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致。**provider 连接块直接写进你的 suite YAML**（和 `profiles:`/`operations:` 平级）。每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`，实现 `cleanup_managed` 的后端可用它精确回收本 run 的资源。
 
-- **aenv（本机 :8000）**：`E2B_API_URL` 是控制面、`E2B_SANDBOX_URL` 是数据面（envd 代理），**两个都要指**。模板名：本实例未注册任何模板名，create 直接认快照 ID（`openclaw-coding-python-v1` 属于另一套部署）——想用名字需先在服务端构建模板。真实 key 放 `~/.e2b/config.json`（`{"teamApiKey": "e2b_..."}`）——yaml 里的占位符会被视为未设置并回退到该文件，真实凭证不进仓库。
+### aenv（本机 AENV 服务，已实测）
+
+```yaml
+aenv:
+  template: "01a21250-…"                    # 必填：本部署的模板（快照 ID——本实例未注册模板名，
+                                            #   openclaw-coding-python-v1 属于另一套部署）
+  create_timeout: 86400                     # 可选：服务端沙箱 TTL（秒）
+  sandbox_ids_file: "sandboxs_fs_aenv.txt"  # 可选：detect 模式落盘文件
+  env:
+    E2B_API_URL: "http://localhost:8000"      # 必填：控制面（创建/暂停/恢复）
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 必填：数据面（exec 探测走这里，必须可达）
+    E2B_API_KEY: "your_e2b_api_key_here"      # 占位符=未设置 → 回退 ~/.e2b/config.json（teamApiKey）
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+    E2B_DOMAIN: "e2b.app"
+```
+
+要填的只有三处：两个 URL 指向你的 AENV 服务 + 把真实 key 放 `~/.e2b/config.json`（yaml 占位符不用动）。
+
+### aenv-go（仅 gitcode 主线，已实测——同一服务走 Go worker 客户端）
+
+```yaml
+provider: aenv-go
+aenv_go: {}     # 空块即可：连接设置按 key 从 aenv 块继承（上面那段照抄）
+```
+
+前提：先编译 Go worker（`bash go-client/build.sh`，需 go ≥1.22；本机已装 `/usr/local/go`）。缺二进制会直接报 FileNotFoundError（不回退 e2b SDK）。
+
+### sandboxsched（OpenSandbox 服务，gitcode 树）
+
+```yaml
+sandboxsched:
+  template: "python:3.11"            # 必填：E2B runtime 用模板名；containerd runtime 用镜像引用
+  sandbox_ttl: 86400                 # 可选：服务端沙箱 TTL（秒）——GitHub 侧此键名为 create_timeout
+  sandbox_group: "sg-faststart"      # 必填：extensions.sandboxGroup，缺了服务端 400
+  domain: "192.168.x.x:8080"         # 必填：OpenSandbox 服务器地址（默认 localhost:8080）
+  protocol: "http"                   # 可选：http|https
+  api_key: "your_key_here"           # 可选：服务端开鉴权才需要（或 shell 设 OPEN_SANDBOX_API_KEY）
+  resource: {cpu: "1", memory: "2Gi"}  # 可选：沙箱资源规格
+  ready_timeout: 300                 # 可选：端点发布等待（大舰队调大）
+```
+
+### docker（本地 daemon，已实测 create 路径）
+
+```yaml
+docker:
+  image: "ubuntu-openclaw-coding-python:24.04-arm64"  # 必填：镜像需已在本地（fetch-image 流水线）
+  container_prefix: "oc-faststart"   # 可选：容器名前缀（也是清理范围）
+  cpu_limit: 2.0                     # 可选：CPU 配额
+  memory_limit: "2g"                 # 可选：内存上限
+  create_timeout: 300                # 可选：创建超时
+```
+
+### e2b（云服务）
+
+```yaml
+e2b:
+  template: "openclaw-coding-python-v1"  # 必填：云端模板名
+  create_timeout: 86400
+  env:
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"  # 必填：真实 token（或 ~/.e2b/config.json）
+    E2B_API_KEY: "your_e2b_api_key_here"
+    E2B_DOMAIN: "e2b.app"
+```
+
+### 版本与凭证铁律
+
 - **SDK 版本钉死**：`e2b==2.46.0`（2.47+ 改了 create 形状、对 AENV 会 405）、`opensandbox==1.2.0`。运行解释器必须装有所选 provider 的 SDK——缺了会快速报错 `mock sandbox id ... install 'e2b==2.46.0'`，不会测出垃圾数据。
-- **sandboxsched**：`domain: "<host>:<port>"` 必须指向可达的 OpenSandbox 服务器（默认 `localhost:8080`，本机没有）；`sandbox_group` 必填；鉴权用 shell 的 `OPEN_SANDBOX_API_KEY` 或块内 `api_key:`。
-- 每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`；实现 `cleanup_managed` 的后端（sandboxsched）可用它精确回收本 run 的资源。
+- **真实凭证不进仓库**：yaml 里保持占位符（会被视为未设置），真实值放 `~/.e2b/config.json`（aenv/e2b）或 shell 环境变量（sandboxsched）。
 
 ## 8. 隔离与正确性校验
 
