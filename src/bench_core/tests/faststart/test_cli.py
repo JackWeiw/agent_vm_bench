@@ -1,0 +1,131 @@
+"""Tests for the faststart CLI: dry-run, estimate, preflight, isolation, --run-trial."""
+from __future__ import annotations
+
+import json
+
+from bench_core.faststart.cli import build_arg_parser, main
+
+
+def _suite(tmp_path, operations=None):
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        f"""
+provider: fake
+profiles: {{s1: {{template: t1}}}}
+operations:
+{operations or "  create: {concurrency: [1, 2], requests: [3]}"}
+""",
+        encoding="utf-8",
+    )
+    return suite
+
+
+def test_dry_run_writes_plan_without_provider_calls(tmp_path):
+    suite = _suite(tmp_path)
+    out = tmp_path / "out"
+    rc = main(["--suite", str(suite), "--provider", "fake", "--dry-run", "--output-root", str(out)])
+    assert rc == 0
+    assert (out / "plan.json").exists()
+    plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+    assert len(plan) == 2  # 2 concurrency points x 1 requests x 1 profile
+    assert (out / "capability-matrix.json").exists()
+    matrix = json.loads((out / "capability-matrix.json").read_text(encoding="utf-8"))
+    assert matrix["create"]["supported"] is True
+    assert "EphemeralCapable" in matrix["create"]["required_capabilities"]
+
+
+def test_estimate_returns_before_any_provider_call(tmp_path):
+    suite = _suite(tmp_path)
+    out = tmp_path / "out-est"
+    rc = main(["--suite", str(suite), "--provider", "fake", "--estimate", "--output-root", str(out)])
+    assert rc == 0
+    assert (out / "plan.json").exists()
+    assert not (out / "trials.csv").exists()
+
+
+def test_max_live_guard_fails_fast(tmp_path):
+    suite = _suite(tmp_path)
+    rc = main(["--suite", str(suite), "--provider", "fake", "--estimate", "--max-live", "1"])
+    assert rc == 2
+
+
+def test_strict_rejects_unsupported_operation(tmp_path):
+    # e2b (mocked SDK) does not satisfy CheckpointCapable -> snapshot unsupported.
+    suite = _suite(tmp_path, operations="  snapshot: {concurrency: [1]}")
+    rc = main(["--suite", str(suite), "--provider", "e2b", "--dry-run", "--strict"])
+    assert rc == 2
+
+
+def test_non_strict_skips_unsupported_operation(tmp_path):
+    suite = _suite(tmp_path, operations="  create: {concurrency: [1], requests: [2]}")
+    out = tmp_path / "out-skip"
+    rc = main(["--suite", str(suite), "--provider", "e2b", "--output-root", str(out)])
+    # e2b satisfies EphemeralCapable (mock SDK) -> create runs in a subprocess child.
+    assert rc == 0
+    assert (out / "trials.csv").exists()
+
+
+def test_run_trial_child_writes_summary(tmp_path):
+    trial = tmp_path / "trial.json"
+    trial.write_text(
+        json.dumps(
+            {
+                "operation": "create",
+                "profile": "s1",
+                "concurrency": 1,
+                "slots": 0,
+                "requests": 2,
+                "repeat": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc = main(["--run-trial", str(trial), "--provider", "fake"])
+    assert rc == 0
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["succeeded"] == 2
+    assert summary["sandbox_count"] == 2
+    assert (tmp_path / "sandbox-lifetimes.jsonl").exists()
+    lifetimes = [
+        json.loads(line) for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(lifetimes) == 2
+    assert all(entry["alive_sec"] is not None for entry in lifetimes)
+
+
+def test_full_fake_run_writes_all_artifacts(tmp_path):
+    suite = _suite(tmp_path, operations="  create: {concurrency: [1], requests: [2]}")
+    out = tmp_path / "out-full"
+    rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
+    assert rc == 0
+    for name in ("trials.csv", "suite-summary.csv", "capability-matrix.json", "report.txt", "plan.json"):
+        assert (out / name).exists(), name
+    # trial artifacts live under the operation dir
+    ops = list((out / "create").rglob("ops.jsonl"))
+    assert len(ops) == 1
+    header = (out / "trials.csv").read_text(encoding="utf-8").splitlines()[0]
+    assert "valid" in header and "sandbox_count" in header
+
+
+def test_help_mentions_faststart_knobs():
+    help_text = build_arg_parser().format_help()
+    assert "--estimate" in help_text
+    assert "--verify-stateful" in help_text
+    assert "--dangerous-cleanup-all" in help_text
+    assert "--max-live" in help_text
+
+
+def test_public_build_provider_exists():
+    from bench_core.bench import build_provider, _build_provider
+
+    assert callable(build_provider)
+    assert _build_provider is build_provider
+
+
+def test_provider_builds_through_public_builder():
+    from bench_core.bench import build_provider
+    from bench_core.config import KernelConfig
+    from env_provider.fake import FakeProvider
+
+    provider = build_provider("fake", KernelConfig(total_count=2), {})
+    assert isinstance(provider, FakeProvider)
