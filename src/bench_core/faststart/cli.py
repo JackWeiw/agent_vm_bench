@@ -583,3 +583,10 @@ def _create_profile_for(raw: dict):
     from env_provider import CreateProfile
 
     return CreateProfile(template=raw.get("template"), image=raw.get("image"))
+
+
+if __name__ == "__main__":
+    # Entry for `python -m bench_core.faststart.cli` -- the pyproject script
+    # goes through main() directly; the -m form is what the per-trial child
+    # processes use, so this guard is load-bearing for process isolation.
+    sys.exit(main())

@@ -57,12 +57,33 @@ def test_strict_rejects_unsupported_operation(tmp_path):
 
 
 def test_non_strict_skips_unsupported_operation(tmp_path):
-    suite = _suite(tmp_path, operations="  create: {concurrency: [1], requests: [2]}")
+    # e2b (mocked SDK) satisfies EphemeralCapable -> create runs in a real
+    # subprocess child (auto isolation). The mock's exec returns empty stdout,
+    # so the driver probe never succeeds: the readiness timeout is pinned tiny
+    # to keep the child bounded, and the trial lands invalid but complete.
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        """
+provider: e2b
+readiness: {interval_start_ms: 5, interval_max_ms: 20, timeout_sec: 1}
+timeouts: {request_sec: 5, trial_sec: 30, teardown_sec: 5, interrupt_grace_sec: 1, child_startup_sec: 10}
+profiles: {s1: {template: t1}}
+operations:
+  create: {concurrency: [1], requests: [2]}
+""",
+        encoding="utf-8",
+    )
     out = tmp_path / "out-skip"
-    rc = main(["--suite", str(suite), "--provider", "e2b", "--output-root", str(out)])
-    # e2b satisfies EphemeralCapable (mock SDK) -> create runs in a subprocess child.
+    rc = main(["--suite", str(suite), "--output-root", str(out)])
     assert rc == 0
     assert (out / "trials.csv").exists()
+    # The child must have actually run (not exited 0 silently): a real summary
+    # with per-call rows and a lifetime record exists under the trial dir.
+    summaries = [p for p in out.rglob("summary.json")]
+    assert summaries, "process-isolated child must write its own summary.json"
+    summary = json.loads(summaries[0].read_text(encoding="utf-8"))
+    assert summary["attempted"] == 2
+    assert (summaries[0].parent / "sandbox-lifetimes.jsonl").exists()
 
 
 def test_run_trial_child_writes_summary(tmp_path):
@@ -87,7 +108,8 @@ def test_run_trial_child_writes_summary(tmp_path):
     assert summary["sandbox_count"] == 2
     assert (tmp_path / "sandbox-lifetimes.jsonl").exists()
     lifetimes = [
-        json.loads(line) for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
+        json.loads(line)
+        for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(lifetimes) == 2
     assert all(entry["alive_sec"] is not None for entry in lifetimes)
