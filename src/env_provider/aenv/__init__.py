@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bench_core.config import KernelConfig
-from env_provider import ProviderConfigError, SandboxInstance
+from env_provider import CreateProfile, ProviderConfigError, SandboxInstance
 from env_provider._base import BackendSandboxStatus
 from env_provider.aenv._ccl import (
     CCL_PID_RESOLVE_ATTEMPTS,
@@ -444,19 +444,24 @@ class AenvProvider(E2BProvider):
 
     # ------------------------------------------------------------------ ephemeral (exec_ephemeral mode)
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
-        """Create a single sandbox on demand (exec_ephemeral mode, EphemeralCapable).
+        """Create a single sandbox on demand (exec_ephemeral mode / faststart create).
 
         Mirrors the single-sandbox path of ``_create_batch_concurrent``: build a
-        state, run ``_create_single`` (forwarding ``metadata`` + ``template``),
-        populate ``_slot_templates`` so ``_to_instance`` stamps the resolved
-        template onto ``SandboxInstance.template``, run the base readiness
-        probe, and map the result via ``_apply_ready`` -- so timing is
-        consistent with ``create_all``. The returned instance's
-        ``creation_metrics`` reflects this trajectory; the runner records
-        per-trajectory create/kill timings in the lifecycle series
-        (``trajectory_create`` / ``trajectory_kill`` events).
+        state, run ``_create_single`` (forwarding ``metadata`` + the resolved
+        template), populate ``_slot_templates``, run the base readiness probe
+        unless ``probe_ready=False`` (faststart probes itself), and map the
+        result via ``_apply_ready`` -- so timing stays consistent with
+        ``create_all``. ``profile.template`` wins over the legacy ``template``
+        kwarg; the returned instance's ``creation_metrics`` reflects this
+        call and the faststart ledger records its lifetime.
         """
         pin_cpus: set[int] | None = None
         if self._config.pin_cpus:
@@ -465,19 +470,17 @@ class AenvProvider(E2BProvider):
             except ValueError as exc:
                 raise ProviderConfigError(f"create_one({index}) aborted: {exc}") from None
 
+        resolved = (profile.template or profile.image) if profile is not None else template
         mgr = self.manager
         state = mgr._new_state(index)
         mgr._states[index] = state
-        result = mgr._create_single(state, metadata=metadata, template=template)
+        result = mgr._create_single(state, metadata=metadata, template=resolved)
         label = f"{mgr._noun}{index}"
         if result["success"]:
             mgr._slot_templates[index] = result.get("template")
-            ready = mgr._ready_checker().check(
-                mgr._handle_of(state),
-                self._kernel_config.workflow_type,
-                label,
-            )
-            mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
             # Pin first (fail-closed, same semantics as create_all: a failed
             # pin kills the sandbox and fails the create), then the CCL bind.
             # exec_ephemeral reuses create_all's per-create CCL bind: each
@@ -499,22 +502,5 @@ class AenvProvider(E2BProvider):
             raise RuntimeError(f"create_one({index}) failed: {result['error']}")
         return self._to_instance(state)
 
-    def kill_one(self, inst: SandboxInstance) -> None:
-        """Tear down a single sandbox (exec_ephemeral mode, EphemeralCapable).
-
-        On a successful server-side kill the state is marked ``torn_down`` so
-        the final ``cleanup_all`` skips it (re-killing an already-dead sandbox
-        only yields misleading "not found" warnings). A failed kill leaves the
-        flag False so cleanup retries it -- no leak. The handle is kept either
-        way for ``check_alive`` / post-mortem diagnostics.
-        """
-        state = self.manager.sandbox_states.get(inst.index)
-        if state is None:
-            return  # never created (runner finally-path safety)
-        try:
-            if self.manager._handle_of(state) is not None:
-                self.manager._kill_one(state)
-                state.torn_down = True
-        finally:
-            inst.is_alive = False
-            state.is_alive = False
+    # kill_one is inherited from E2BProvider (identical body; the duplicate
+    # lived here until the faststart contract moved the ephemeral verbs up).
