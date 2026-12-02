@@ -276,3 +276,36 @@ def test_profiles_from_pattern_expands(tmp_path):
     suite = load_suite(suite_yaml)
     assert sorted(suite.profiles) == ["img000", "img001", "img002"]
     assert suite.profiles["img001"].template == "registry.local/img-001:latest"
+
+
+def test_profiles_from_sets_only_the_provider_field(tmp_path):
+    """Review round 2: profiles_from used to set BOTH template and image, which
+    the preflight drops on real providers (aenv supports template only). It
+    must set just the selected field."""
+    from bench_core.faststart.config import load_suite
+    from bench_core.faststart.preflight import _preflight_profiles, _provider_class
+
+    a = tmp_path / "a.yaml"
+    a.write_text(
+        "provider: aenv\n"
+        "aenv: {template: t0}\n"
+        "profiles_from: {pattern: \"tpl-{i}\", count: 2}\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(a)
+    assert suite.profiles["img000"].template == "tpl-0"
+    assert suite.profiles["img000"].image is None
+    assert _preflight_profiles(suite, _provider_class("aenv"), strict=True) == ["img000", "img001"]
+
+    b = tmp_path / "b.yaml"
+    b.write_text(
+        "provider: sandboxsched\n"
+        "profiles_from: {pattern: \"img-{i}\", count: 2, field: image}\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(b)
+    assert suite.profiles["img001"].image == "img-1"
+    assert suite.profiles["img001"].template is None
+    assert _preflight_profiles(suite, _provider_class("sandboxsched"), strict=True) == ["img000", "img001"]
