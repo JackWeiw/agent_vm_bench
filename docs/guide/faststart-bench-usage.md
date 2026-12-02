@@ -32,13 +32,13 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
 summary.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like op_sec_p50)
-operation  profile  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
-create     s1       1            0.017       0.229       0.229       0.028       0.1
-pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
-resume     s1       1            0.211       0.211       0.211       0.226       5.4
+operation  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
+create     1            0.017       0.229       0.229       0.028       0.1
+pause      1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
+resume     1            0.211       0.211       0.211       0.226       5.4
 
 report.txt (percentile block per trial: op=the operation's own call time, usable=creation->usable, alive=total lifetime)
-create  s1  c=1  ok=4/4 tps=6.827 valid=True
+create  c=1  ok=4/4 tps=6.827 valid=True
     op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
@@ -111,13 +111,22 @@ operations:
   #   wave 1 starts the other 2 (warm); never more than 2 in flight.
 
   # checkpoints: repeats repeats the WHOLE trial 5 times (results take the median)
-  snapshot: {concurrency: [1, 50, 100], repeats: 5}
-  restore:  {concurrency: [1, 10], requests: [100], restore_source: shared}
+  snapshot:
+    concurrency: [1, 50, 100]
+    repeats: 5
+  restore:
+    concurrency: [1, 10]
+    requests: [100]
+    restore_source: shared
 
   # pause/resume: hold_sec keeps the fleet suspended N seconds (pause dwells
   # AFTER the timed window, resume BEFORE) — visible directly in alive_sec
-  pause:  {concurrency: [1, 5, 10], hold_sec: 10}
-  resume: {concurrency: [1, 5, 10], hold_sec: 10}
+  pause:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
+  resume:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
 ```
 
 Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified). `results/` is local scratch — never commit it.
@@ -189,7 +198,7 @@ results/<run>/
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
   plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
-  <operation>/<profile>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
+  <operation>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
     summary.json       <- this batch summary (flat: op_sec_min/p50/.../max)
     sandboxes.csv      <- this batch per-sandbox startup times
     ops.jsonl          <- the single source of truth: one row per timed call
@@ -199,7 +208,7 @@ Which table for which question:
 
 - "**What is the p99**" -> `summary.csv`: `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
-- "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`.
+- "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`. Each row records its boot source: `template` for the template-based operations, `image` for multi_image (the other stays null).
 
 ### The sandbox ledger (per-sandbox execution times)
 
@@ -210,7 +219,7 @@ the run created gets one row with its full execution window --
 `usable_sec` and `kill_status` (`ok` / `error` / `open`). Sandboxes teardown
 could not kill still appear with `kill_status=open`, so a leaked sandbox is
 visible instead of vanishing. The run-root table is filterable by
-`operation` / `profile` / `concurrency` / `repeat`; each batch also keeps its
+`operation` / `concurrency` / `repeat`; each batch also keeps its
 own copy.
 
 Timing calibers (never mixed): `api_sec` = the bare provider call (the summary column is `op_sec_*`); `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.

@@ -1,12 +1,16 @@
 """faststart suite config: YAML load/validate, plan expansion, isolation resolution.
 
-One suite YAML sweeps operations x profiles x concurrency x requests. The
-operations section maps an operation name to ONE body (a mapping) or SEVERAL
+One suite YAML sweeps operations x concurrency x requests. The operations
+section maps an operation name to ONE body (a mapping) or SEVERAL
 (multi_image image-sets are a list); every body is normalized to a list so the
 planner treats them uniformly. The :data:`OPERATIONS` table drives validation:
 a key that only makes sense for one operation (``hold_sec`` on pause/resume,
 ``restore_source`` on restore, image lists on multi_image) is rejected
 anywhere else -- fail-fast, never a silent drop.
+
+The boot spec (what to create) comes from the selected provider block's
+``template``/``image``; multi_image overrides it per request with its own
+image list. There is no profiles section.
 """
 from __future__ import annotations
 
@@ -71,7 +75,9 @@ class SuiteConfig:
     readiness: Readiness = field(default_factory=Readiness)
     timeouts: Timeouts = field(default_factory=Timeouts)
     verification: Verification = field(default_factory=Verification)
-    profiles: dict[str, CreateProfile] = field(default_factory=dict)
+    # What create-style operations boot: derived from the selected provider
+    # block's template/image. multi_image overrides it per request.
+    boot: CreateProfile = field(default_factory=CreateProfile)
     # operation -> list of bodies (a YAML mapping normalizes to a one-item list).
     operations: dict[str, list[dict]] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
@@ -98,60 +104,10 @@ def _readiness(raw: dict) -> Readiness:
     )
 
 
-def _profiles_from(raw: dict, path: Path) -> dict[str, CreateProfile]:
-    """Resolve ``profiles_from``: a bulk profile source (file or pattern).
-
-    - ``file``: one profile per line, ``label: template/image`` (or a bare
-      value -- the value doubles as the label).
-    - ``pattern`` + ``count`` (+ optional ``label_prefix``): ``count`` labels
-      ``<prefix>000..`` each mapped to ``pattern.format(i=i)`` -- 100 templates
-      in one line instead of 100.
-    """
-    src = raw.get("profiles_from") or {}
-    if not isinstance(src, dict) or not src:
-        raise ValueError("profiles_from must be a mapping with 'file' or 'pattern'+'count'")
-    entries: list[tuple[str, str | None]] = []
-    if src.get("file"):
-        base = path.parent
-        fpath = base / src["file"]
-        if not fpath.exists():
-            fpath = Path(src["file"])
-        if not fpath.exists():
-            raise ValueError(f"profiles_from.file not found: {src['file']}")
-        for line_no, line in enumerate(fpath.read_text(encoding="utf-8").splitlines(), start=1):
-            value = line.strip()
-            if not value or value.startswith("#"):
-                continue
-            label, sep, template = value.partition(":")
-            if sep:
-                entries.append((label.strip(), template.strip()))
-            else:
-                entries.append((value, value))
-    elif src.get("pattern"):
-        count = int(src.get("count", 0))
-        if count < 1:
-            raise ValueError("profiles_from.count must be >= 1 when pattern is set")
-        prefix = src.get("label_prefix", "img")
-        entries = [(f"{prefix}{i:03d}", src["pattern"].format(i=i)) for i in range(count)]
-    else:
-        raise ValueError("profiles_from needs either 'file' or 'pattern'+'count'")
-    if not entries:
-        raise ValueError("profiles_from resolved to zero profiles")
-    # Only set the field the provider actually uses: aenv has
-    # supported_profile_fields={"template"}, sandboxsched={"image"} — setting
-    # both would trip the preflight on real backends.
-    field = src.get("field", "template")  # template | image
-    if field not in ("template", "image"):
-        raise ValueError(f"profiles_from.field must be template|image, got {field!r}")
-    if field == "template":
-        return {label: CreateProfile(label=label, template=template) for label, template in entries}
-    return {label: CreateProfile(label=label, image=template) for label, template in entries}
-
-
-def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile]:
-    """A missing ``profiles`` section derives one default profile from the
-    selected provider's own ``template``/``image`` -- single-template suites
-    carry no boilerplate.
+def _boot_spec(raw: dict, provider: str) -> CreateProfile:
+    """The boot spec for create-style operations, from the provider block's
+    own ``template``/``image`` -- a single-template suite carries no
+    boilerplate and has no profiles section.
 
     ``aenv-go`` inherits key-by-key from the ``aenv:`` block (its own block
     only carries overrides), so the derivation merges the same way.
@@ -162,38 +118,31 @@ def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile
         block = {**(raw.get("aenv") or {}), **block}
     template = block.get("template")
     image = block.get("image")
+    resources = block.get("resource") or block.get("resources")
     if not template and not image:
         operations = set(raw.get("operations") or {})
         if operations and operations <= {"multi_image"}:
             # multi_image is driven by its image list: every request overrides
-            # the profile with its wave's image, so the plan only needs a
-            # placeholder profile -- a multi_image-only suite needs no template.
-            return {"default": CreateProfile(label="default")}
+            # the boot spec with its wave's image, so no template is needed.
+            return CreateProfile(label="default", resources=resources)
         raise ValueError(
             f"the {provider!r} block carries no template/image to boot with "
             "and this suite is not multi_image-only -- set template: in the "
             "provider block (multi_image reads its images from the operation "
             "body)"
         )
-    return {"default": CreateProfile(label="default", template=template, image=image)}
+    return CreateProfile(label="default", template=template, image=image, resources=resources)
 
 
 def load_suite(path: str | Path) -> SuiteConfig:
     """Parse a suite YAML into a :class:`SuiteConfig` (structural only; see validate_suite)."""
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    if raw.get("profiles") and raw.get("profiles_from"):
-        raise ValueError("use either profiles: or profiles_from: -- not both")
-    profiles = {
-        label: CreateProfile(
-            label=label,
-            template=(body or {}).get("template"),
-            image=(body or {}).get("image"),
-            resources=(body or {}).get("resources"),
+    if raw.get("profiles") or raw.get("profiles_from"):
+        raise ValueError(
+            "profiles/profiles_from are no longer supported: the boot template "
+            "comes from the selected provider block (e.g. aenv: template: ...), "
+            "and multi_image reads its image list from the operation body"
         )
-        for label, body in (raw.get("profiles") or {}).items()
-    }
-    if not profiles and raw.get("profiles_from"):
-        profiles = _profiles_from(raw, Path(path))
     operations: dict[str, list[dict]] = {}
     for name, body in (raw.get("operations") or {}).items():
         if isinstance(body, list):
@@ -232,7 +181,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
             samples=int(v.get("samples", 3)),
             strict=bool(v.get("strict", True)),
         ),
-        profiles=profiles if profiles else _derive_default_profile(raw, raw.get("provider", "fake")),
+        boot=_boot_spec(raw, raw.get("provider", "fake")),
         operations=operations,
         raw=raw,
     )
@@ -256,8 +205,6 @@ def validate_suite(suite: SuiteConfig) -> None:
     unknown_ops = set(suite.operations) - set(OPERATIONS)
     if unknown_ops:
         raise ValueError(f"unknown operations: {sorted(unknown_ops)}")
-    if not suite.profiles:
-        raise ValueError("suite.profiles must not be empty")
     if suite.cooldown_sec < 0:
         raise ValueError("cooldown_sec must be >= 0")
     for name, bodies in suite.operations.items():
@@ -347,18 +294,16 @@ def expand_plan(
     suite: SuiteConfig,
     *,
     operations: list[str] | None = None,
-    profiles: list[str] | None = None,
     concurrency: list[int] | None = None,
     repeats: int | None = None,
 ) -> list[Trial]:
-    """Expand the suite into the concrete trial list (operation x body x profile x concurrency x repeat).
+    """Expand the suite into the concrete trial list (operation x body x concurrency x repeat).
 
-    ``operations`` / ``profiles`` / ``concurrency`` are orthogonal CLI filters;
-    ``repeats`` overrides every body's ``repeats``. ``grid`` pairs concurrency
-    with requests lists elementwise (``zip``) or fully (``product``, default).
+    ``operations`` / ``concurrency`` are orthogonal CLI filters; ``repeats``
+    overrides every body's ``repeats``. ``grid`` pairs concurrency with
+    requests lists elementwise (``zip``) or fully (``product``, default).
     """
     op_filter = set(operations) if operations else None
-    profile_filter = set(profiles) if profiles else None
     conc_filter = set(concurrency) if concurrency else None
     plan: list[Trial] = []
     for name, bodies in suite.operations.items():
@@ -383,49 +328,43 @@ def expand_plan(
                 pairs = list(zip(concs, reqs))
             else:
                 pairs = [(conc, req) for conc in concs for req in reqs]
-            for profile in suite.profiles:
-                if profile_filter and profile not in profile_filter:
+            for conc, req_value in pairs:
+                if conc_filter and conc not in conc_filter:
                     continue
-                for conc, req_value in pairs:
-                    if conc_filter and conc not in conc_filter:
-                        continue
-                    slots = int(body.get("slots", conc)) if op.source.value != "none" else 0
-                    iterations = int(body.get("iterations", 1))
-                    requests = (
-                        req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
-                    )
-                    if name == "restore" and body.get("restore_source") == "independent":
-                        # One source + snapshot per request: setup cost is O(requests).
-                        if requests >= 100:
-                            logger.warning(
-                                "%s: restore_source=independent with %d requests "
-                                "prepares %d source sandboxes + snapshots before the timed window",
-                                name,
-                                requests,
-                                requests,
-                            )
-                        slots = requests
-                    repeat_count = int(repeats if repeats is not None else body.get("repeats", 1))
-                    for repeat in range(repeat_count):
-                        plan.append(
-                            Trial(
-                                operation=name,
-                                profile=profile,
-                                concurrency=conc,
-                                slots=slots,
-                                requests=requests,
-                                repeat=repeat,
-                                isolation=resolve_isolation(suite.provider, suite.isolation),
-                                timeouts=suite.timeouts,
-                                readiness=suite.readiness,
-                                verification=Verification(
-                                    mode=body.get("verify") or suite.verification.mode,
-                                    samples=suite.verification.samples,
-                                    strict=suite.verification.strict,
-                                ),
-                                body_index=body_index,
-                            )
+                slots = int(body.get("slots", conc)) if op.source.value != "none" else 0
+                iterations = int(body.get("iterations", 1))
+                requests = req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
+                if name == "restore" and body.get("restore_source") == "independent":
+                    # One source + snapshot per request: setup cost is O(requests).
+                    if requests >= 100:
+                        logger.warning(
+                            "%s: restore_source=independent with %d requests "
+                            "prepares %d source sandboxes + snapshots before the timed window",
+                            name,
+                            requests,
+                            requests,
                         )
+                    slots = requests
+                repeat_count = int(repeats if repeats is not None else body.get("repeats", 1))
+                for repeat in range(repeat_count):
+                    plan.append(
+                        Trial(
+                            operation=name,
+                            concurrency=conc,
+                            slots=slots,
+                            requests=requests,
+                            repeat=repeat,
+                            isolation=resolve_isolation(suite.provider, suite.isolation),
+                            timeouts=suite.timeouts,
+                            readiness=suite.readiness,
+                            verification=Verification(
+                                mode=body.get("verify") or suite.verification.mode,
+                                samples=suite.verification.samples,
+                                strict=suite.verification.strict,
+                            ),
+                            body_index=body_index,
+                        )
+                    )
     return plan
 
 

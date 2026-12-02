@@ -12,7 +12,7 @@ def _suite(tmp_path, operations=None):
     suite.write_text(
         f"""
 provider: fake
-profiles: {{s1: {{template: t1}}}}
+fake: {{template: t1}}
 operations:
 {operations or "  create: {concurrency: [1, 2], requests: [3]}"}
 """,
@@ -28,7 +28,7 @@ def test_dry_run_writes_plan_without_provider_calls(tmp_path):
     assert rc == 0
     assert (out / "plan.json").exists()
     plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
-    assert len(plan) == 2  # 2 concurrency points x 1 requests x 1 profile
+    assert len(plan) == 2  # 2 concurrency points x 1 requests
     assert (out / "report.txt").exists()
     report = (out / "report.txt").read_text(encoding="utf-8")
     matrix = json.loads(report.split("capability matrix: ", 1)[1])
@@ -70,7 +70,7 @@ def test_non_strict_skips_unsupported_operation(tmp_path):
 provider: e2b
 readiness: {interval_start_ms: 5, interval_max_ms: 20, timeout_sec: 1}
 timeouts: {request_sec: 5, trial_sec: 30, teardown_sec: 5, interrupt_grace_sec: 1, child_startup_sec: 10}
-profiles: {s1: {template: t1}}
+e2b: {template: t1}
 operations:
   create: {concurrency: [1], requests: [2]}
 """,
@@ -91,13 +91,13 @@ operations:
     assert summary["failed"] == 2  # per-request error detail lives in ops.jsonl
 
 
-def test_child_payload_carries_profile_resources():
-    from bench_core.faststart.child import _create_profile_for
+def test_child_payload_carries_boot_resources():
+    from bench_core.faststart.child import _boot_for
 
-    profile = _create_profile_for({"template": "t", "image": "img", "resources": {"cpu": "2"}})
-    assert profile.template == "t"
-    assert profile.image == "img"
-    assert profile.resources == {"cpu": "2"}
+    boot = _boot_for({"template": "t", "image": "img", "resources": {"cpu": "2"}})
+    assert boot.template == "t"
+    assert boot.image == "img"
+    assert boot.resources == {"cpu": "2"}
 
 
 def test_run_trial_child_writes_summary(tmp_path):
@@ -106,7 +106,6 @@ def test_run_trial_child_writes_summary(tmp_path):
         json.dumps(
             {
                 "operation": "create",
-                "profile": "s1",
                 "concurrency": 1,
                 "slots": 0,
                 "requests": 2,
@@ -225,7 +224,7 @@ def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
 def test_shipped_suites_dry_run_clean(tmp_path):
     """Review T3: every shipped suite x its provider must plan cleanly. Dry-run
     never constructs a provider, so this costs nothing and catches suite rot
-    (placeholder drift, renamed config keys, unsupported profile fields)."""
+    (placeholder drift, renamed config keys, unsupported boot fields)."""
     from bench_core.faststart.cli import main
 
     for suite, provider in (
@@ -238,9 +237,9 @@ def test_shipped_suites_dry_run_clean(tmp_path):
         assert (out / "plan.json").exists()
 
 
-def test_profiles_optional_derives_default(tmp_path, monkeypatch):
-    """Review #5: an omitted profiles section derives one default profile from
-    the selected provider's template/image."""
+def test_boot_spec_derives_from_provider_block(tmp_path, monkeypatch):
+    """The boot template comes from the selected provider block (there is no
+    profiles section)."""
     import os
 
     from bench_core.faststart.cli import _build_provider
@@ -253,68 +252,33 @@ def test_profiles_optional_derives_default(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     suite = load_suite(suite_yaml)
-    assert list(suite.profiles) == ["default"]
-    assert suite.profiles["default"].template == "derived-tpl"
+    assert suite.boot.template == "derived-tpl"
     monkeypatch.delenv("E2B_API_URL", raising=False)
     _build_provider("aenv", suite)
     assert os.environ.get("E2B_API_URL") == "http://derived:1234"
 
 
-def test_profiles_from_pattern_expands(tmp_path):
-    """Review #2: profiles_from pattern+count expands N labelled profiles."""
+def test_profiles_section_is_rejected(tmp_path):
+    """A leftover profiles section fails fast with a pointer to the new shape."""
+    import pytest
+
     from bench_core.faststart.config import load_suite
 
     suite_yaml = tmp_path / "suite.yaml"
     suite_yaml.write_text(
         "provider: fake\n"
-        "profiles_from:\n"
-        '  pattern: "registry.local/img-{i:03d}:latest"\n'
-        "  count: 3\n"
-        "  label_prefix: img\n"
-        "operations:\n  create: {concurrency: [1], requests: [3]}\n",
-        encoding="utf-8",
-    )
-    suite = load_suite(suite_yaml)
-    assert sorted(suite.profiles) == ["img000", "img001", "img002"]
-    assert suite.profiles["img001"].template == "registry.local/img-001:latest"
-
-
-def test_profiles_from_sets_only_the_provider_field(tmp_path):
-    """Review round 2: profiles_from used to set BOTH template and image, which
-    the preflight drops on real providers (aenv supports template only). It
-    must set just the selected field."""
-    from bench_core.faststart.config import load_suite
-    from bench_core.faststart.preflight import _preflight_profiles, _provider_class
-
-    a = tmp_path / "a.yaml"
-    a.write_text(
-        "provider: aenv\n"
-        "aenv: {template: t0}\n"
-        'profiles_from: {pattern: "tpl-{i}", count: 2}\n'
+        "fake: {template: t1}\n"
+        "profiles: {s1: {template: t1}}\n"
         "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )
-    suite = load_suite(a)
-    assert suite.profiles["img000"].template == "tpl-0"
-    assert suite.profiles["img000"].image is None
-    assert _preflight_profiles(suite, _provider_class("aenv"), strict=True) == ["img000", "img001"]
-
-    b = tmp_path / "b.yaml"
-    b.write_text(
-        "provider: sandboxsched\n"
-        'profiles_from: {pattern: "img-{i}", count: 2, field: image}\n'
-        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
-        encoding="utf-8",
-    )
-    suite = load_suite(b)
-    assert suite.profiles["img001"].image == "img-1"
-    assert suite.profiles["img001"].template is None
-    assert _preflight_profiles(suite, _provider_class("sandboxsched"), strict=True) == ["img000", "img001"]
+    with pytest.raises(ValueError, match="no longer supported"):
+        load_suite(suite_yaml)
 
 
-def test_aenv_go_derives_profile_from_aenv_block(tmp_path):
+def test_aenv_go_inherits_the_aenv_template(tmp_path):
     """aenv-go inherits the aenv block key-by-key; an empty aenv_go block must
-    still derive the default profile from the aenv template."""
+    still boot from the aenv template."""
     from bench_core.faststart.config import load_suite
 
     suite_yaml = tmp_path / "suite.yaml"
@@ -326,7 +290,7 @@ def test_aenv_go_derives_profile_from_aenv_block(tmp_path):
         encoding="utf-8",
     )
     suite = load_suite(suite_yaml)
-    assert suite.profiles["default"].template == "inherited-tpl"
+    assert suite.boot.template == "inherited-tpl"
 
 
 def test_aenv_go_template_override_in_its_own_block(tmp_path):
@@ -342,7 +306,7 @@ def test_aenv_go_template_override_in_its_own_block(tmp_path):
         encoding="utf-8",
     )
     suite = load_suite(suite_yaml)
-    assert suite.profiles["default"].template == "go-tpl"
+    assert suite.boot.template == "go-tpl"
 
 
 def test_cooldown_between_trials(tmp_path, monkeypatch):
@@ -357,7 +321,7 @@ def test_cooldown_between_trials(tmp_path, monkeypatch):
     suite.write_text(
         "provider: fake\n"
         "cooldown_sec: 0.05\n"
-        "profiles: {s1: {template: t1}}\n"
+        "fake: {template: t1}\n"
         "operations:\n  create: {concurrency: [1, 2], requests: [1]}\n",
         encoding="utf-8",
     )
@@ -378,7 +342,7 @@ def test_cooldown_sec_must_be_non_negative(tmp_path):
 
     suite_yaml = tmp_path / "suite.yaml"
     suite_yaml.write_text(
-        "provider: fake\ncooldown_sec: -1\nprofiles: {s1: {template: t1}}\n"
+        "provider: fake\ncooldown_sec: -1\nfake: {template: t1}\n"
         "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )

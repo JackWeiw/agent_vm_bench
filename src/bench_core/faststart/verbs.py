@@ -53,7 +53,7 @@ def _ensure_real(inst, verb: str) -> None:
 
 
 class ProviderVerbs:
-    """One trial's timed view over a provider (one operation, one profile, one tag set).
+    """One trial's timed view over a provider (one operation, one boot spec, one tag set).
 
     ``tags`` are stamped onto every created sandbox as metadata
     (``managed_by`` / ``run_id`` / ``trial_id``) so scoped cleanup can reap
@@ -63,7 +63,7 @@ class ProviderVerbs:
     def __init__(
         self,
         provider: Any,
-        profile: CreateProfile,
+        boot: CreateProfile,
         tags: Mapping[str, str],
         readiness: Readiness,
         *,
@@ -72,7 +72,7 @@ class ProviderVerbs:
         trial_id: str = "",
     ) -> None:
         self.provider = provider
-        self.profile = profile
+        self.boot = boot
         self.tags = dict(tags)
         self.readiness = readiness
         self.operation = operation
@@ -105,7 +105,6 @@ class ProviderVerbs:
             {
                 "sandbox_id": sandbox_id,
                 "operation": self.operation,
-                "profile": self.profile.label,
                 "run_id": self.run_id,
                 "trial_id": self.trial_id,
                 "origin": origin,
@@ -133,7 +132,6 @@ class ProviderVerbs:
                 {
                     "sandbox_id": sandbox_id,
                     "operation": self.operation,
-                    "profile": self.profile.label,
                     "run_id": self.run_id,
                     "trial_id": self.trial_id,
                     "origin": self._origin.pop(sandbox_id, "unknown"),
@@ -219,7 +217,7 @@ class ProviderVerbs:
         usable_source = "native" if usable_sec is not None else ("fallback" if usable else None)
         return OpResult(
             operation=self.operation,
-            profile=self.profile.label,
+            template=self.boot.template,
             concurrency=0,
             request=request,
             slot=slot,
@@ -246,7 +244,7 @@ class ProviderVerbs:
         t0 = time.perf_counter()
         inst = self.provider.create_one(
             request,
-            profile=profile or self.profile,
+            profile=profile or self.boot,
             metadata=self.tags,
             probe_ready=False,
         )
@@ -258,7 +256,7 @@ class ProviderVerbs:
     def restore(self, request: int, ref: str, slot: int = -1) -> OpResult:
         t0 = time.perf_counter()
         inst = self.provider.create_from_snapshot(
-            ref, request, profile=self.profile, metadata=self.tags, probe_ready=False
+            ref, request, profile=self.boot, metadata=self.tags, probe_ready=False
         )
         _ensure_real(inst, "create_from_snapshot")
         api = time.perf_counter() - t0
@@ -267,7 +265,7 @@ class ProviderVerbs:
 
     def clone(self, request: int, inst: SandboxInstance, slot: int = -1) -> OpResult:
         t0 = time.perf_counter()
-        clone = self.provider.clone(inst, request, profile=self.profile, metadata=self.tags, probe_ready=False)
+        clone = self.provider.clone(inst, request, profile=self.boot, metadata=self.tags, probe_ready=False)
         _ensure_real(clone, "clone")
         api = time.perf_counter() - t0
         self.record_created(clone, "request")

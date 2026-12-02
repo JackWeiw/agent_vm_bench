@@ -28,8 +28,8 @@ from bench_core.faststart.verbs import ProviderVerbs
 logger = logging.getLogger(__name__)
 
 
-def _create_profile_for(raw: dict):
-    """The child's boot profile from the resolved trial payload (resources included)."""
+def _boot_for(raw: dict):
+    """The child's boot spec from the resolved trial payload (resources included)."""
     from env_provider import CreateProfile
 
     return CreateProfile(template=raw.get("template"), image=raw.get("image"), resources=raw.get("resources"))
@@ -42,7 +42,6 @@ def run_single(path: Path) -> int:
 
     trial = Trial(
         operation=raw["operation"],
-        profile=raw.get("profile", "s1"),
         concurrency=int(raw["concurrency"]),
         slots=int(raw.get("slots", 0)),
         requests=int(raw["requests"]),
@@ -79,7 +78,7 @@ def run_single(path: Path) -> int:
     )
     verbs = ProviderVerbs(
         provider,
-        _create_profile_for(raw),
+        _boot_for(raw),
         {"managed_by": "faststart-bench", "run_id": run_id, "trial_id": trial_id},
         trial.readiness,
         operation=trial.operation,
@@ -104,7 +103,6 @@ def run_single(path: Path) -> int:
     write_trial_artifacts(
         path.parent,
         trial.operation,
-        trial.profile,
         trial.concurrency,
         trial.requests,
         trial.repeat,

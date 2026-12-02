@@ -83,31 +83,33 @@ def _capability_matrix(suite, plan: list[Trial]) -> dict:
     return matrix
 
 
-def _preflight_profiles(suite, provider_cls, *, strict: bool) -> list[str]:
-    """Drop (or reject) profiles whose fields the provider cannot honor; returns usable labels."""
+def _preflight_boot(suite, provider_cls, *, strict: bool) -> None:
+    """Reject (or warn about) boot fields the provider cannot honor.
+
+    The boot spec comes from the selected provider block (template/image/
+    resources). A field the provider declares unsupported would make the
+    measurement describe the wrong shape, so --strict fails; the default
+    warns and lets the provider decide.
+    """
     supported = getattr(provider_cls, "supported_profile_fields", frozenset())
     resources_supported = getattr(provider_cls, "resources_supported", False)
-    usable: list[str] = []
-    for label, profile in suite.profiles.items():
-        problems: list[str] = []
-        if profile.template and "template" not in supported:
-            problems.append("template")
-        if profile.image and "image" not in supported:
-            problems.append("image")
-        if profile.resources and ("resources" not in supported or not resources_supported):
-            problems.append("resources")
-        if not problems:
-            usable.append(label)
-        elif strict:
-            raise SystemExit(
-                f"profile {label!r} uses fields unsupported by provider "
-                f"{suite.provider!r}: {problems} (supported: {sorted(supported)})"
-            )
-        else:
-            logger.warning("dropping profile %r: unsupported fields %s", label, problems)
-    if not usable:
-        raise SystemExit("no usable profiles after the provider-field preflight")
-    return usable
+    boot = suite.boot
+    problems: list[str] = []
+    if boot.template and "template" not in supported:
+        problems.append("template")
+    if boot.image and "image" not in supported:
+        problems.append("image")
+    if boot.resources and ("resources" not in supported or not resources_supported):
+        problems.append("resources")
+    if not problems:
+        return
+    message = (
+        f"the {suite.provider!r} block uses field(s) unsupported by the provider: "
+        f"{problems} (supported: {sorted(supported)})"
+    )
+    if strict:
+        raise SystemExit(message)
+    logger.warning("%s -- the provider may ignore them", message)
 
 
 def _preflight_semantics(suite, plan: list[Trial], provider_cls) -> None:

@@ -32,13 +32,13 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
 summary.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列；下面列名有删节，真实列名形如 op_sec_p50）
-operation  profile  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
-create     s1       1            0.017       0.229       0.229       0.028       0.1
-pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
-resume     s1       1            0.211       0.211       0.211       0.226       5.4
+operation  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
+create     1            0.017       0.229       0.229       0.028       0.1
+pause      1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
+resume     1            0.211       0.211       0.211       0.226       5.4
 
 report.txt（每个 trial 附分位行：op=操作本身的耗时、usable=创建到可用、alive=沙箱总存活）
-create  s1  c=1  ok=4/4 tps=6.827 valid=True
+create  c=1  ok=4/4 tps=6.827 valid=True
     op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
@@ -109,13 +109,22 @@ operations:
   #   波 1 再起 2 个（warm），任意时刻在飞 ≤ 2。
 
   # 检查点：repeats 是"整个 trial 重复 5 次"（结果取中位数）
-  snapshot: {concurrency: [1, 50, 100], repeats: 5}
-  restore:  {concurrency: [1, 10], requests: [100], restore_source: shared}
+  snapshot:
+    concurrency: [1, 50, 100]
+    repeats: 5
+  restore:
+    concurrency: [1, 10]
+    requests: [100]
+    restore_source: shared
 
   # 暂停/恢复：hold_sec 是"保持挂起 N 秒"（pause 在计时后保持，
   # resume 在计时前保持）——沙箱总存活时间里能直接看到这段
-  pause:  {concurrency: [1, 5, 10], hold_sec: 10}
-  resume: {concurrency: [1, 5, 10], hold_sec: 10}
+  pause:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
+  resume:
+    concurrency: [1, 5, 10]
+    hold_sec: 10
 ```
 
 内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测）。`results/` 是本地产物目录，不要提交。
@@ -189,7 +198,7 @@ results/<run>/                          ← run 根（整体）
   sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
   report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
   plan.json             ← 展开后的 trial 列表
-  <operation>/<profile>/c<C>/r<R>/repeat-NN/   ← 批次目录（本批明细）
+  <operation>/c<C>/r<R>/repeat-NN/   ← 批次目录（本批明细）
     summary.json       ← 本批总结：扁平指标（op_sec_min/p50/…/max 等）
     sandboxes.csv      ← 本批每沙箱启动时间表
     ops.jsonl          ← 唯一真相源：每次调用一行（含 sandbox_id）
@@ -199,13 +208,13 @@ results/<run>/                          ← run 根（整体）
 
 - "**p99 是多少**" → `summary.csv` 的 `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` 列。
 - "**某个沙箱发生了什么**" → `sandboxes.csv`（run 根或批次均可）：`create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`（ok/error/open）。
-- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。
+- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。每行都记录启动来源：模板类操作的 `template`，multi_image 的 `image`（另一列留空）。
 - "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
 - **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
 
 ### 沙箱台账（每个沙箱的执行时间，一等产物）
 
-`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与 `kill_status`（`ok`/`error`/`open`）。teardown 没能杀掉的沙箱以 `kill_status=open` 保留在表里——泄漏可见，不会消失。run 根的总表可按 `operation`/`profile`/`concurrency`/`repeat` 过滤；每个批次目录也保留自己那份。
+`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与 `kill_status`（`ok`/`error`/`open`）。teardown 没能杀掉的沙箱以 `kill_status=open` 保留在表里——泄漏可见，不会消失。run 根的总表可按 `operation`/`concurrency`/`repeat` 过滤；每个批次目录也保留自己那份。
 
 计时口径（互不掺水）：`api_sec`=provider 调用本身（summary 列名 `op_sec_*`）；`usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入成功率但不进时延分布。
 
@@ -238,7 +247,8 @@ aenv:
 
 ```yaml
 provider: aenv-go
-aenv_go: {}     # 空块即可：连接设置按 key 从 aenv 块继承（上面那段照抄）
+aenv_go:
+  # 空块即可：连接设置按 key 从 aenv 块继承（上面那段照抄）
 ```
 
 前提：先编译 Go worker（`bash go-client/build.sh`，需 go ≥1.22；本机已装 `/usr/local/go`）。缺二进制会直接报 FileNotFoundError（不回退 e2b SDK）。
@@ -253,7 +263,9 @@ sandboxsched:
   domain: "192.168.x.x:8080"         # 必填：OpenSandbox 服务器地址（默认 localhost:8080）
   protocol: "http"                   # 可选：http|https
   api_key: "your_key_here"           # 可选：服务端开鉴权才需要（或 shell 设 OPEN_SANDBOX_API_KEY）
-  resource: {cpu: "1", memory: "2Gi"}  # 可选：沙箱资源规格
+  resource:                          # 可选：沙箱资源规格
+    cpu: "1"
+    memory: "2Gi"
   ready_timeout: 300                 # 可选：端点发布等待（大舰队调大）
 ```
 

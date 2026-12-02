@@ -25,7 +25,7 @@ from bench_core.faststart.model import OPERATIONS
 from bench_core.faststart.preflight import (
     _build_provider,
     _capability_matrix,
-    _preflight_profiles,
+    _preflight_boot,
     _preflight_semantics,
     _provider_class,
 )
@@ -39,14 +39,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--suite", help="suite YAML (required unless --run-trial)")
     p.add_argument("--provider", help="override the suite's provider (roster name)")
     p.add_argument("--operations", help="comma list filter, e.g. create,restore")
-    p.add_argument("--profiles", help="comma list filter over the suite's profiles")
     p.add_argument("--concurrency", help="comma list filter over concurrency points")
     p.add_argument("--repeats", type=int, help="override every operation's repeats")
     p.add_argument("--isolation", choices=["auto", "process", "inprocess"], default=None)
     p.add_argument("--output-root", default=None, help="run output directory")
     p.add_argument("--verify-stateful", action="store_true", help="bump stateful ops' verify default to sample")
     p.add_argument("--dangerous-cleanup-all", action="store_true", help="global cleanup_existing() after the suite")
-    p.add_argument("--strict", action="store_true", help="fail on unsupported operations / profile fields")
+    p.add_argument("--strict", action="store_true", help="fail on unsupported operations / boot fields")
     p.add_argument("--estimate", action="store_true", help="print plan size / live peak / requests; no provider calls")
     p.add_argument("--max-live", type=int, default=None, help="fail when the estimated live peak exceeds N")
     p.add_argument(
@@ -87,13 +86,13 @@ def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
     lines = ["=" * 70, "faststart-bench plan (dry-run)", "=" * 70]
     lines.append(f"provider: {suite.provider}   trials: {len(plan)}   estimate: {estimate}")
     lines.append("")
-    lines.append(f"{'operation':12} {'profile':8} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}")
+    lines.append(f"{'operation':12} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}")
     from bench_core.faststart.config import op_body
 
     for trial in plan:
         body = op_body(suite, trial)
         lines.append(
-            f"{trial.operation:12} {trial.profile:8} {trial.concurrency!s:6} {trial.slots!s:6} "
+            f"{trial.operation:12} {trial.concurrency!s:6} {trial.slots!s:6} "
             f"{trial.requests!s:9} {int(body.get('iterations', 1))!s:11} {trial.repeat!s:7}"
         )
     lines.append("")
@@ -124,21 +123,18 @@ def main(argv: list[str] | None = None) -> int:
                 for body in bodies:
                     body.setdefault("verify", "sample")
     validate_suite(suite)
-    # Profile-field preflight runs BEFORE expansion so the plan reflects the
-    # usable profiles only (fail-fast under --strict, drop+warn otherwise).
+    # Boot-field preflight: a template/image/resources field the provider
+    # cannot honor would measure the wrong shape (fail-fast under --strict).
     provider_cls = _provider_class(suite.provider)
-    usable_profiles = _preflight_profiles(suite, provider_cls, strict=args.strict)
-    if usable_profiles != list(suite.profiles):
-        suite.profiles = {label: suite.profiles[label] for label in usable_profiles}
+    _preflight_boot(suite, provider_cls, strict=args.strict)
     plan = expand_plan(
         suite,
         operations=_csv_list(args.operations),
-        profiles=_csv_list(args.profiles),
         concurrency=_int_list(args.concurrency),
         repeats=args.repeats,
     )
     if not plan:
-        logger.error("plan is empty: check --operations/--profiles/--concurrency filters")
+        logger.error("plan is empty: check --operations/--concurrency filters")
         return 2
     estimate = runner._estimate(suite, plan)
     if suite.max_live is not None and estimate["live_peak"] > suite.max_live:

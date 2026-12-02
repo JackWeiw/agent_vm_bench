@@ -28,8 +28,8 @@ aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
     E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
     E2B_DOMAIN: "e2b.app"
 
-aenv_go: {}               # AENV Go worker 客户端（gitcode 主线；{} 继承上面 aenv 块）
-                          # 前提：bash go-client/build.sh（缺二进制直接报错，不回退 e2b SDK）
+aenv_go:                  # AENV Go worker 客户端（gitcode 主线），空块 = 继承上面的 aenv 块
+  # 前提：bash go-client/build.sh（缺二进制直接报错，不回退 e2b SDK）
 
 sandboxsched:             # OpenSandbox 服务（快照/恢复/多镜像也支持）
   template: "python:3.11"
@@ -38,7 +38,9 @@ sandboxsched:             # OpenSandbox 服务（快照/恢复/多镜像也支�
   domain: "localhost:8080"          # OpenSandbox 服务器地址
   protocol: "http"
   # api_key: "your_key_here"        # 服务端开鉴权才需要
-  resource: {cpu: "1", memory: "2Gi"}
+  resource:
+    cpu: "1"
+    memory: "2Gi"
 
 docker:
   image: "ubuntu-openclaw-coding-python:24.04-arm64"
@@ -81,34 +83,64 @@ verification:
   strict: true            # 校验失败 → trial 无效
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
-# concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。
-# --operations create,restore 过滤；--concurrency 1,10 过滤并发点。
+# 每个操作一段，键一行一个（不要写成 {…} 内联）。concurrency/requests 支持
+# 列表 → plan 按叉积展开（grid: product）或 zip 按位配对；--operations 过滤。
 # recycle 默认关：产物留到本批计时窗口结束后统一 teardown，避免回收负载
-#   干扰同批其他请求的测量（live 峰值 ≈ requests）。需要逐请求回收可显式
-#   `recycle: true`（仅 create/multi_image/snapshot/restore/clone 允许）。
+# 干扰同批其他请求的测量（live 峰值 ≈ requests）。需要逐请求回收可显式写
+# recycle: true（仅 create/multi_image/snapshot/restore/clone 允许）。
+# 后端不支持的操作矩阵自动跳过（--strict 则报错）。
 
 operations:
-  # 创建：并发梯度 × 请求量
+  # ---- create：反复创建同一模板，测创建时延与吞吐 -----------------------
+  # 需要能力：EphemeralCapable（所有后端都支持）
+  # 字段：concurrency = 并发梯度列表；requests = 每个并发点发多少请求
   create:
     concurrency: [1, 2]
     requests: [4]
 
-  # 多镜像冷/热：总沙箱数 = 镜像数 × replicas
+  # ---- multi_image：多镜像冷/热启动，测镜像分发与缓存 --------------------
+  # 需要能力：EphemeralCapable + 镜像清单；总沙箱数 = 镜像数 × replicas
   #   波 0 每镜像起 1 个（cold = 首次拉取），后续波补副本（warm = 走缓存）
   #   波间串行，波内最多 concurrency 个在飞；所有沙箱活到 teardown
+  # 字段：镜像来源二选一 —— image_list_file（一行一个镜像，推荐）
+  #       或 image_pattern + image_count 按模板批量生成
   # multi_image:
-  #   - image_list_file: images.txt       # 一行一个镜像
+  #   - image_list_file: images.txt
   #     replicas: 8
   #     concurrency: 160
 
-  # 快照 → 新沙箱；restore_source=shared 共享快照并发恢复
-  # snapshot: {concurrency: [1, 50], repeats: 5}
-  # restore:  {concurrency: [1, 10], requests: [100], restore_source: shared}
+  # ---- snapshot：给运行中的沙箱做检查点 ----------------------------------
+  # 需要能力：CheckpointCapable（aenv / aenv-go / sandboxsched / fake）
+  # 字段：concurrency = 并发梯度；repeats = 整 trial 重复次数（取中位数）
+  # snapshot:
+  #   concurrency: [1, 50]
+  #   repeats: 5
 
-  # 原地回退 / fork（需要后端声明能力，矩阵自动跳过不支持的）
-  # rollback: {concurrency: [1, 5, 10]}
-  # clone:    {concurrency: [1, 10, 20, 50]}
+  # ---- restore：从检查点新起沙箱 -----------------------------------------
+  # 需要能力：CheckpointCapable
+  # 字段：restore_source = shared（多请求共享同一快照并发恢复）
+  #       或 independent（各自快照）
+  # restore:
+  #   concurrency: [1, 10]
+  #   requests: [100]
+  #   restore_source: shared
 
-  # 暂停 N 秒再恢复：hold_sec 直接体现在 alive_sec
-  pause:  {concurrency: [1], hold_sec: 5}
-  resume: {concurrency: [1], hold_sec: 5}
+  # ---- rollback：把运行中的沙箱原地回退到检查点 --------------------------
+  # 需要能力：RollbackCapable —— 目前没有后端声明，矩阵会自动跳过
+  # rollback:
+  #   concurrency: [1, 5, 10]
+
+  # ---- clone：fork 运行中的沙箱成新沙箱 ----------------------------------
+  # 需要能力：CloneCapable（aenv / aenv-go / fake 用 fork 实现）
+  # clone:
+  #   concurrency: [1, 10, 20, 50]
+
+  # ---- pause / resume：挂起与恢复，hold_sec 直接体现在沙箱存活时间里 ----
+  # 需要能力：LifecycleCapable（aenv / aenv-go / sandboxsched / cubesandbox）
+  # 字段：hold_sec = 挂起停留秒数（pause 计时后保持，resume 计时前保持）
+  pause:
+    concurrency: [1]
+    hold_sec: 5
+  resume:
+    concurrency: [1]
+    hold_sec: 5

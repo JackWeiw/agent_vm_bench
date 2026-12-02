@@ -385,10 +385,9 @@ class Verification:
 
 @dataclass(frozen=True)
 class Trial:
-    """One point of the swept matrix: operation x profile x concurrency x repeat."""
+    """One point of the swept matrix: operation x concurrency x repeat."""
 
     operation: str
-    profile: str
     concurrency: int
     slots: int
     requests: int
@@ -412,7 +411,6 @@ class OpResult:
     """
 
     operation: str
-    profile: str
     concurrency: int
     request: int
     slot: int
@@ -428,6 +426,7 @@ class OpResult:
     verify_sec: float = 0.0
     dispose_sec: float = 0.0
     dispose_status: str = "skipped"
+    template: str | None = None
     image: str | None = None
     replica: int | None = None
     wave: int = 0

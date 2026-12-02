@@ -65,9 +65,8 @@ def _estimate(suite, plan: list[Trial]) -> dict:
 def _print_plan_table(suite, plan: list[Trial]) -> None:
     """Human-readable plan table for --dry-run / --estimate (one row per trial)."""
     logger.info(
-        "%-12s %-8s %-6s %-6s %-9s %-11s %-7s",
+        "%-12s %-6s %-6s %-9s %-11s %-7s",
         "operation",
-        "profile",
         "conc",
         "slots",
         "requests",
@@ -77,9 +76,8 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
     for trial in plan:
         body = op_body(suite, trial)
         logger.info(
-            "%-12s %-8s %-6s %-6s %-9s %-11s %-7s",
+            "%-12s %-6s %-6s %-9s %-11s %-7s",
             trial.operation,
-            trial.profile,
             trial.concurrency,
             trial.slots,
             trial.requests,
@@ -89,18 +87,11 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
 
 
 def _trial_dir_of(out: Path, trial: Trial) -> Path:
-    return (
-        out
-        / trial.operation
-        / trial.profile
-        / f"c{trial.concurrency}"
-        / f"r{trial.requests}"
-        / f"repeat-{trial.repeat:02d}"
-    )
+    return out / trial.operation / f"c{trial.concurrency}" / f"r{trial.requests}" / f"repeat-{trial.repeat:02d}"
 
 
 def _trial_id_of(trial: Trial) -> str:
-    return f"{trial.operation}-{trial.profile}-c{trial.concurrency}-r{trial.requests}-rep{trial.repeat}"
+    return f"{trial.operation}-c{trial.concurrency}-r{trial.requests}-rep{trial.repeat}"
 
 
 def _cleanup_flags(suite) -> dict:
@@ -135,11 +126,10 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
         trial_id = _trial_id_of(trial)
         trial_dir = _trial_dir_of(out, trial)
         logger.info(
-            "[%d/%d] %s %s c=%d requests=%d",
+            "[%d/%d] %s c=%d requests=%d",
             index,
             len(plan),
             trial.operation,
-            trial.profile,
             trial.concurrency,
             trial.requests,
         )
@@ -154,7 +144,6 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
             logger.error("trial %s crashed the driver: %s: %s", trial_id, type(exc).__name__, exc)
             summary = {
                 "operation": trial.operation,
-                "profile": trial.profile,
                 "concurrency": trial.concurrency,
                 "requests": trial.requests,
                 "repeat": trial.repeat,
@@ -181,11 +170,10 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
             # The whole-run sandbox table concatenates every batch's own
             # sandboxes.csv (already joined per batch by the trial writer),
             # tagging each row with its trial context so the global table can
-            # be filtered by operation/profile/concurrency.
+            # be filtered by operation/concurrency.
             with open(batch_sandboxes, encoding="utf-8", newline="") as handle:
                 for row in csv.DictReader(handle):
                     row["operation"] = trial.operation
-                    row["profile"] = trial.profile
                     row["concurrency"] = trial.concurrency
                     row["repeat"] = trial.repeat
                     sandbox_rows.append(row)
@@ -226,7 +214,6 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
     body = op_body(suite, trial)
     return {
         "operation": trial.operation,
-        "profile": trial.profile,
         "concurrency": trial.concurrency,
         "slots": trial.slots,
         "requests": trial.requests,
@@ -237,9 +224,9 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "base_config": suite.base_config,
         "run_id": run_id,
         "trial_id": trial_id,
-        "template": suite.profiles[trial.profile].template,
-        "image": suite.profiles[trial.profile].image,
-        "resources": suite.profiles[trial.profile].resources,
+        "template": suite.boot.template,
+        "image": suite.boot.image,
+        "resources": suite.boot.resources,
         "timeouts": trial.timeouts.__dict__,
         "readiness": trial.readiness.__dict__,
         "verification": trial.verification.__dict__,
@@ -302,7 +289,6 @@ def _run_trial_subprocess(
     )
     return {
         "operation": trial.operation,
-        "profile": trial.profile,
         "concurrency": trial.concurrency,
         "requests": trial.requests,
         "repeat": trial.repeat,
@@ -329,10 +315,9 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
     from bench_core.faststart.executor import run_trial
 
     provider = _build_provider(suite.provider, suite)
-    profile = suite.profiles[trial.profile]
     verbs = ProviderVerbs(
         provider,
-        profile,
+        suite.boot,
         {"managed_by": "faststart-bench", "run_id": run_id, "trial_id": trial_id},
         trial.readiness,
         operation=trial.operation,
@@ -350,7 +335,6 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
     write_trial_artifacts(
         trial_dir,
         trial.operation,
-        trial.profile,
         trial.concurrency,
         trial.requests,
         trial.repeat,
@@ -362,7 +346,6 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
         **aggregate_trials(
             [result],
             operation=trial.operation,
-            profile=trial.profile,
             concurrency=trial.concurrency,
             requests=trial.requests,
             repeat=trial.repeat,

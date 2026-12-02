@@ -58,7 +58,6 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
     """
     row = {
         "operation": summary.get("operation"),
-        "profile": summary.get("profile"),
         "concurrency": summary.get("concurrency"),
         "requests": summary.get("requests"),
         "repeat": summary.get("repeat"),
@@ -90,11 +89,11 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
 def _op_row(result) -> dict:
     return {
         "operation": result.operation,
-        "profile": result.profile,
         "concurrency": result.concurrency,
         "request": result.request,
         "slot": result.slot,
         "sandbox_id": result.sandbox_id,
+        "template": result.template,
         "image": result.image,
         "replica": result.replica,
         "wave": result.wave,
@@ -118,7 +117,6 @@ def aggregate_trials(
     trials: list[TrialResult],
     *,
     operation: str = "",
-    profile: str = "",
     concurrency: int | None = None,
     requests: int | None = None,
     repeat: int = 0,
@@ -142,7 +140,6 @@ def aggregate_trials(
     verify_count = sum(1 for r in results if r.verify_status is not VerifyStatus.NONE)
     return {
         "operation": operation,
-        "profile": profile,
         "concurrency": concurrency,
         "requests": requests,
         "repeat": repeat,
@@ -206,6 +203,7 @@ def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
             {
                 "sandbox_id": sandbox_id,
                 "origin": origin,
+                "template": creating.template if creating is not None else None,
                 "image": creating.image if creating is not None else None,
                 "replica": creating.replica if creating is not None else None,
                 "wave": wave,
@@ -227,11 +225,11 @@ _SANDBOXES_COLUMNS = [
     # Trial context (filled by the run-root concatenation; blank in a batch's
     # own table where the directory already identifies the trial).
     "operation",
-    "profile",
     "concurrency",
     "repeat",
     "sandbox_id",
     "origin",
+    "template",
     "image",
     "replica",
     "wave",
@@ -257,7 +255,6 @@ def write_sandboxes_csv(path: Path, rows: list[dict]) -> None:
 def write_trial_artifacts(
     trial_dir: Path,
     operation: str,
-    profile: str,
     concurrency: int,
     requests: int,
     repeat: int,
@@ -272,13 +269,11 @@ def write_trial_artifacts(
     with open(trial_dir / "ops.jsonl", "w", encoding="utf-8") as handle:
         for item in result.results:
             item.operation = operation
-            item.profile = profile
             item.concurrency = concurrency
             handle.write(json.dumps(_op_row(item), ensure_ascii=False) + "\n")
     summary = aggregate_trials(
         [result],
         operation=operation,
-        profile=profile,
         concurrency=concurrency,
         requests=requests,
         repeat=repeat,
@@ -298,7 +293,6 @@ def write_trial_artifacts(
 # ---------------------------------------------------------------- run-root artifacts
 _SUMMARY_COLUMNS = [
     "operation",
-    "profile",
     "concurrency",
     "requests",
     "repeat",
@@ -342,7 +336,7 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
     lines = ["=" * 70, "faststart-bench report", "=" * 70]
     for summary in summaries:
         lines.append(
-            f"{summary['operation']:12} {summary['profile'] or '-':6} c={summary['concurrency']!s:<4} "
+            f"{summary['operation']:12} c={summary['concurrency']!s:<4} "
             f"ok={summary['succeeded']}/{summary['attempted']} "
             f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
         )
@@ -387,7 +381,7 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
         lines.append("[flags]")
         for summary in risky:
             lines.append(
-                f"  {summary['operation']}/{summary['profile']}/c{summary['concurrency']}: "
+                f"  {summary['operation']}/c{summary['concurrency']}: "
                 f"invalid_reason={summary.get('invalid_reason')} "
                 f"dispose_errors={summary.get('dispose_error_count')} "
                 f"fallback_usable={summary.get('usable_fallback_count')}"

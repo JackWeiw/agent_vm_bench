@@ -19,7 +19,6 @@ def _results():
     return [
         OpResult(
             "create",
-            "s1",
             2,
             i,
             -1,
@@ -38,7 +37,7 @@ def _results():
 
 def test_write_trial_artifacts_writes_the_batch_trio(tmp_path):
     tr = TrialResult(_results(), 5, 5, 0, 0.0, 0.0, 1.0, True)
-    write_trial_artifacts(tmp_path, "create", "s1", 2, 5, 0, tr)
+    write_trial_artifacts(tmp_path, "create", 2, 5, 0, tr)
     for name in ("ops.jsonl", "summary.json", "sandboxes.csv"):
         assert (tmp_path / name).exists(), name
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
@@ -78,7 +77,6 @@ def test_sandbox_rows_join_the_creating_call():
     results = [
         OpResult(
             "create",
-            "s1",
             1,
             0,
             -1,
@@ -117,14 +115,13 @@ def test_open_sandboxes_appear_with_kill_status_open(tmp_path):
             "kill_status": "open",
         },
     ]
-    write_trial_artifacts(tmp_path, "create", "s1", 1, 1, 0, TrialResult(), lifetimes=lifetimes)
+    write_trial_artifacts(tmp_path, "create", 1, 1, 0, TrialResult(), lifetimes=lifetimes)
     assert "open" in (tmp_path / "sandboxes.csv").read_text(encoding="utf-8")
 
 
 def test_flat_trial_row_carries_all_calibers():
     summary = {
         "operation": "create",
-        "profile": "s1",
         "concurrency": 4,
         "requests": 8,
         "repeat": 0,
@@ -147,20 +144,19 @@ def test_flat_trial_row_carries_all_calibers():
         "usable_sec": {"p50": 0.5, "p99": 0.9},
         "sandbox_alive_sec": {"p50": 1.0, "p99": 2.0},
     }
-    row = flat_trial_row(summary, trial_dir="create/s1/c4/r8/repeat-00")
+    row = flat_trial_row(summary, trial_dir="create/c4/r8/repeat-00")
     assert row["op_sec_min"] == 0.1
     assert row["op_sec_p50"] == 0.2
     assert row["op_sec_p95"] == 0.35
     assert row["op_sec_p99"] == 0.4
     assert row["usable_sec_p50"] == 0.5
     assert row["alive_sec_p99"] == 2.0
-    assert row["trial_dir"] == "create/s1/c4/r8/repeat-00"
+    assert row["trial_dir"] == "create/c4/r8/repeat-00"
 
 
 def test_write_summary_csv_is_the_overall_summary(tmp_path):
     summary = {
         "operation": "create",
-        "profile": "s1",
         "concurrency": 2,
         "requests": 5,
         "repeat": 0,
@@ -179,7 +175,7 @@ def test_write_summary_csv_is_the_overall_summary(tmp_path):
         "valid": True,
         "invalid_reason": None,
     }
-    write_summary_csv(tmp_path / "summary.csv", [summary], ["create/s1/c2/r5/repeat-00"])
+    write_summary_csv(tmp_path / "summary.csv", [summary], ["create/c2/r5/repeat-00"])
     text = (tmp_path / "summary.csv").read_text(encoding="utf-8")
     # The overall summary: one row per trial with every caliber + the batch dir.
     assert "op_sec_p99" in text and "alive_sec_p50" in text and "trial_dir" in text

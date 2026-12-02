@@ -10,8 +10,10 @@
 
 provider: fake            # in-memory backend; no SDK required
 isolation: inprocess      # fake is trusted -- runs in this process (auto would also pick inprocess)
-fake: {template: "1vcpu-1gib"}   # the template the create-style ops boot (fake ignores the value;
-                                 #  multi_image reads its images from smoke-images.txt instead)
+
+fake:
+  template: "1vcpu-1gib"  # the template the create-style ops boot (fake ignores the value;
+                          # multi_image reads its images from smoke-images.txt instead)
 
 readiness:                # fake exec returns instantly; tight probe settings keep it snappy
   interval_start_ms: 5
@@ -23,13 +25,24 @@ timeouts:
   teardown_sec: 10
 
 operations:               # all 8 operations, tiny scale
-  create: {concurrency: [1, 2], requests: [5]}
-  snapshot: {concurrency: [1]}
-  restore: {concurrency: [1], requests: [3]}
-  rollback: {concurrency: [1]}
-  clone: {concurrency: [1]}
-  pause: {concurrency: [1], hold_sec: 0.1}
-  resume: {concurrency: [1], hold_sec: 0.1}
+  create:
+    concurrency: [1, 2]
+    requests: [5]
+  snapshot:
+    concurrency: [1]
+  restore:
+    concurrency: [1]
+    requests: [3]
+  rollback:
+    concurrency: [1]
+  clone:
+    concurrency: [1]
+  pause:
+    concurrency: [1]
+    hold_sec: 0.1
+  resume:
+    concurrency: [1]
+    hold_sec: 0.1
   multi_image:            # 2 fake images x 2 replicas = cold/warm waves
     - image_list_file: smoke-images.txt
       replicas: 2

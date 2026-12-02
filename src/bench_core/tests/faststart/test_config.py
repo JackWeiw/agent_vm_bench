@@ -19,8 +19,8 @@ def _suite(tmp_path):
         """
 provider: fake
 isolation: auto
-profiles:
-  s1: {template: t1}
+fake:
+  template: t1
 operations:
   create:
     concurrency: [1, 2]
@@ -38,7 +38,7 @@ def test_expand_plan_is_cartesian(tmp_path):
     suite = _suite(tmp_path)
     validate_suite(suite)
     plan = expand_plan(suite)
-    # create: 2 concurrency x 1 requests x 1 profile; snapshot: 1 x 2 repeats x 1 profile.
+    # create: 2 concurrency x 1 requests; snapshot: 1 x 2 repeats.
     assert len(plan) == 4
     assert {t.operation for t in plan} == {"create", "snapshot"}
     assert all(t.slots == 0 for t in plan if t.operation == "create")
@@ -57,7 +57,7 @@ def test_invalid_hold_on_create_fails(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   create: {concurrency: [1], requests: [1], hold_sec: 10}
 """,
@@ -73,7 +73,7 @@ def test_invalid_verify_on_create_fails(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   create: {concurrency: [1], requests: [1], verify: sample}
 """,
@@ -89,7 +89,7 @@ def test_pause_requests_must_not_exceed_slots(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   pause: {concurrency: [2], requests: [4]}
 """,
@@ -105,7 +105,7 @@ def test_unknown_operation_key_fails(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   create: {concurrency: [1], requests: [1], nonsense: 1}
 """,
@@ -123,7 +123,7 @@ def test_multi_image_list_bodies_expand_per_entry(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   multi_image:
     - image_list_file: images.txt
@@ -149,7 +149,7 @@ def test_zip_grid_pairs_concurrency_and_requests(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   create:
     concurrency: [1, 10]
@@ -178,7 +178,7 @@ def test_workload_for_reads_its_own_body(tmp_path):
     path.write_text(
         """
 provider: fake
-profiles: {s1: {template: t1}}
+fake: {template: t1}
 operations:
   multi_image:
     - image_list_file: images.txt
@@ -201,7 +201,7 @@ operations:
     assert workload_for(suite, pause_trial).hold_sec == 5.0
 
 
-def test_provider_block_template_is_the_default_profile(tmp_path):
+def test_provider_block_template_is_the_boot_spec(tmp_path):
     path = tmp_path / "suite.yaml"
     path.write_text(
         """
@@ -213,11 +213,27 @@ operations:
         encoding="utf-8",
     )
     suite = load_suite(path)
-    assert set(suite.profiles) == {"default"}
-    assert suite.profiles["default"].template == "snap-123"
+    assert suite.boot.template == "snap-123"
+    assert suite.boot.image is None
 
 
-def test_multi_image_only_suite_needs_no_profiles_or_template(tmp_path):
+def test_profiles_key_is_rejected(tmp_path):
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        """
+provider: fake
+fake: {template: t1}
+profiles: {s1: {template: t1}}
+operations:
+  create: {concurrency: [1], requests: [1]}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no longer supported"):
+        load_suite(path)
+
+
+def test_multi_image_only_suite_needs_no_template(tmp_path):
     images = tmp_path / "images.txt"
     images.write_text("img-a\nimg-b\n", encoding="utf-8")
     path = tmp_path / "suite.yaml"
@@ -235,7 +251,7 @@ operations:
     )
     suite = load_suite(path)
     validate_suite(suite)
-    assert set(suite.profiles) == {"default"}
+    assert suite.boot.template is None
     plan = expand_plan(suite)
     assert [t.operation for t in plan] == ["multi_image"]
     assert workload_for(suite, plan[0]).images == ("img-a", "img-b")

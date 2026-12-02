@@ -201,7 +201,7 @@ def _classify_error(exc: Exception) -> Status:
 def _error_result(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, t0: float, exc: Exception) -> OpResult:
     return OpResult(
         operation=op.name,
-        profile=verbs.profile.label,
+        template=verbs.boot.template,
         concurrency=wl.concurrency,
         request=req.index,
         slot=req.slot,
@@ -265,6 +265,9 @@ def _apply(
         logger.warning("[%s] request %d failed: %s: %s", op.name, req.index, type(exc).__name__, str(exc)[:120])
         return _error_result(op, req, wl, verbs, t0, exc)
     result.image = req.image
+    if req.image:
+        # multi_image boots from the request's image, not the suite template.
+        result.template = None
     result.replica = req.replica
     result.wave = req.wave
     result.batch_in_wave = req.batch_in_wave
@@ -306,7 +309,6 @@ def pump(
                     results.append(
                         OpResult(
                             operation="",
-                            profile="",
                             concurrency=concurrency,
                             request=req.index,
                             slot=req.slot,
@@ -344,7 +346,6 @@ def pump(
             results.append(
                 OpResult(
                     operation="",
-                    profile="",
                     concurrency=concurrency,
                     request=req.index,
                     slot=req.slot,

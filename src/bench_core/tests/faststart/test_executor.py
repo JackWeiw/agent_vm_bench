@@ -178,7 +178,7 @@ def test_restore_marker_verification_passes():
     write_marker(verbs, src, "token")
     ref = p.snapshot(src)
     target = p.create_from_snapshot(ref, 2)
-    result = OpResult("restore", "s1", 1, 0, 0, 0.1, 0.2, "native", 1, 0.0, Status.OK, None, None, target=target)
+    result = OpResult("restore", 1, 0, 0, 0.1, 0.2, "native", 1, 0.0, Status.OK, None, None, target=target)
     verify_trial(OPERATIONS["restore"], Workload(1, requests=1), [result], verbs, Verification(mode="sample"), "token")
     assert result.verify_status is VerifyStatus.OK
 
@@ -187,7 +187,7 @@ def test_restore_marker_verification_detects_fake_restore():
     p = MarkerFake()
     verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(), operation="restore")
     target = p.create_one(2)  # no marker: a no-op restore
-    result = OpResult("restore", "s1", 1, 0, 0, 0.1, 0.2, "native", 1, 0.0, Status.OK, None, None, target=target)
+    result = OpResult("restore", 1, 0, 0, 0.1, 0.2, "native", 1, 0.0, Status.OK, None, None, target=target)
     verify_trial(OPERATIONS["restore"], Workload(1, requests=1), [result], verbs, Verification(mode="sample"), "token")
     assert result.verify_status is VerifyStatus.FAILED
 
