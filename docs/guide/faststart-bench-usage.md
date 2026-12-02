@@ -151,7 +151,7 @@ timeouts:                                  # request/trial/teardown/interrupt_gr
 verification:                              # default_mode: none|sample|all, samples: 3, strict: true
 ```
 
-Validation is operation-table-driven and fails fast: `hold_sec` only on pause/resume; image keys only on multi_image; `recycle` only on the recyclable rows; pause/resume force `rounds=1` and `requests<=slots` (one source serves one call); `verify` only on operations that have a verify check.
+Validation is operation-table-driven and fails fast: `hold_sec` only on pause/resume; image keys only on multi_image; `recycle` only on the recyclable rows; pause/resume force `iterations=1` and `requests<=slots` (one source serves one call); `verify` only on operations that have a verify check.
 
 ---
 

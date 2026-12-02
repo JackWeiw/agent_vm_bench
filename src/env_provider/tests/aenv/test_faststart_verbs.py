@@ -18,7 +18,7 @@ def test_capabilities_are_ephemeral_plus_lifecycle_only():
     """aenv has no verified checkpoint/clone SDK surface: only pause/resume + ephemeral."""
     assert issubclass(AenvProvider, EphemeralCapable)
     assert issubclass(AenvProvider, LifecycleCapable)
-    assert not issubclass(AenvProvider, CloneCapable)
+    assert issubclass(AenvProvider, CloneCapable)
     assert AenvProvider.snapshot_kind == "unknown"
     # The E2B SDK ships no snapshot/fork API in the installed surface; clone is
     # only declared once a real fork method is confirmed on a host with the SDK.

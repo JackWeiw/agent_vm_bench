@@ -14,7 +14,7 @@ isolation: auto           # auto = fake/docker 进程内，其余每 trial 子�
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
 aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
-  template: "01a21250-1fd9-7981-9e99-e3a19001eb86"   # 本部署模板（快照 ID，服务器上 build 一次生成）
+  template: "openclaw-coding-python-v1"  # 换成你部署的模板名或快照 ID   # 本部署模板（快照 ID，服务器上 build 一次生成）
   create_timeout: 86400   # 服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"
   env:
@@ -85,7 +85,8 @@ verification:
 #     label_prefix: img
 
 profiles:
-  s1: {template: "01a21250-1fd9-7981-9e99-e3a19001eb86"}
+  # template 换成你部署的模板名或快照 ID
+  s1: {template: "openclaw-coding-python-v1"}
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。

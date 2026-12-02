@@ -149,7 +149,7 @@ timeouts:                                  # request/trial/teardown/interrupt_gr
 verification:                              # default_mode: none|sample|all, samples: 3, strict: true
 ```
 
-校验规则是操作表驱动的、写错就报错：`hold_sec` 只允许 pause/resume；镜像相关键只允许 multi_image；`recycle` 只允许可回收操作；pause/resume 强制 `rounds=1` 且 `requests<=slots`（一个源只服务一次）；`verify` 只允许有校验类型的操作。
+校验规则是操作表驱动的、写错就报错：`hold_sec` 只允许 pause/resume；镜像相关键只允许 multi_image；`recycle` 只允许可回收操作；pause/resume 强制 `iterations=1` 且 `requests<=slots`（一个源只服务一次）；`verify` 只允许有校验类型的操作。
 
 ---
 
@@ -305,5 +305,4 @@ e2b:
 ## 相关文档
 
 - 英文版：[faststart-bench-usage.md](faststart-bench-usage.md)
-- 设计文档：`docs/superpowers/` 下的 faststart 设计（本地工作文档，不入库）
 - bench-core 用法：[bench-core-usage-zh.md](bench-core-usage-zh.md)；超分扫描：[oversub-bench-usage-zh.md](oversub-bench-usage-zh.md)

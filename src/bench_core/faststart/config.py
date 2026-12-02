@@ -133,7 +133,15 @@ def _profiles_from(raw: dict, path: Path) -> dict[str, CreateProfile]:
         raise ValueError("profiles_from needs either 'file' or 'pattern'+'count'")
     if not entries:
         raise ValueError("profiles_from resolved to zero profiles")
-    return {label: CreateProfile(label=label, template=template, image=template) for label, template in entries}
+    # Only set the field the provider actually uses: aenv has
+    # supported_profile_fields={"template"}, sandboxsched={"image"} — setting
+    # both would trip the preflight on real backends.
+    field = src.get("field", "template")  # template | image
+    if field not in ("template", "image"):
+        raise ValueError(f"profiles_from.field must be template|image, got {field!r}")
+    if field == "template":
+        return {label: CreateProfile(label=label, template=template) for label, template in entries}
+    return {label: CreateProfile(label=label, image=template) for label, template in entries}
 
 
 def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile]:
@@ -362,9 +370,7 @@ def expand_plan(
                         continue
                     slots = int(body.get("slots", conc)) if op.source.value != "none" else 0
                     iterations = int(body.get("iterations", 1))
-                    requests = (
-                        req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
-                    )
+                    requests = req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
                     if name == "restore" and body.get("restore_source") == "independent":
                         # One source + snapshot per request: setup cost is O(requests).
                         if requests >= 100:
