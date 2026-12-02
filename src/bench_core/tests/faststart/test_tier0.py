@@ -7,18 +7,20 @@ from bench_core.faststart.cli import main
 def test_fake_smoke_runs_all_operations(tmp_path):
     rc = main(["--suite", "config/faststart/smoke.yaml", "--provider", "fake", "--output-root", str(tmp_path)])
     assert rc == 0
-    assert (tmp_path / "trials.csv").exists()
-    assert (tmp_path / "suite-summary.csv").exists()
-    assert (tmp_path / "multi_image.csv").exists()
-    assert (tmp_path / "capability-matrix.json").exists()
-    assert (tmp_path / "report.txt").exists()
-    # Every one of the 8 operations ran (fake supports them all).
+    # The run-root overall summary + every-sandbox table + the two metadata files.
+    for name in ("summary.csv", "sandboxes.csv", "capability-matrix.json", "report.txt", "plan.json"):
+        assert (tmp_path / name).exists(), name
     plan = (tmp_path / "plan.json").read_text(encoding="utf-8")
     for operation in ("create", "multi_image", "snapshot", "restore", "rollback", "clone", "pause", "resume"):
         assert operation in plan, operation
-    # Every trial's sandbox got a lifetime record.
-    lifetime_files = list(tmp_path.rglob("sandbox-lifetimes.jsonl"))
-    assert lifetime_files, "every trial writes a sandbox-lifetimes.jsonl"
+    # Every batch directory carries its own summary + per-sandbox table.
+    batch_summaries = list(tmp_path.rglob("summary.json"))
+    assert len(batch_summaries) == 9  # 9 trials
+    batch_sandbox_tables = [p for p in tmp_path.rglob("sandboxes.csv") if p.parent != tmp_path]
+    assert len(batch_sandbox_tables) == 9
+    # Every sandbox got a row in its batch table (the run-root table concatenates them).
+    total = sum(len(p.read_text(encoding="utf-8").splitlines()) - 1 for p in batch_sandbox_tables)
+    assert total == 24  # create 10; snapshot/rollback/pause/resume 1 source each; restore 1+3; clone 1+1; multi 4
 
 
 def test_fake_smoke_verify_stateful_marks_checks(tmp_path):
@@ -35,23 +37,22 @@ def test_fake_smoke_verify_stateful_marks_checks(tmp_path):
     )
     # The plain fake echoes commands, so marker reads never match: the stateful
     # checks run and FAIL, strict mode invalidates those trials, and the run
-    # exits non-zero (CI-honest) with the reasons in trials.csv / report.txt.
+    # exits non-zero (CI-honest) with the reasons in summary.csv / report.txt.
     assert rc == 1
-    summaries = (tmp_path / "trials.csv").read_text(encoding="utf-8")
+    summaries = (tmp_path / "summary.csv").read_text(encoding="utf-8")
     assert "restore" in summaries
 
 
 def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
     rc = main(["--suite", "config/faststart/smoke.yaml", "--provider", "fake", "--output-root", str(tmp_path)])
     assert rc == 0
+    # The run-root sandboxes.csv: one row per sandbox across the whole run.
     sandboxes = (tmp_path / "sandboxes.csv").read_text(encoding="utf-8").splitlines()
-    # One row per sandbox across the whole run. Sources count too: create 10
-    # products; snapshot/rollback/pause/resume 1 source each; restore 1 source
-    # + 3 products; clone 1 source + 1 product; multi_image 4 -> 24 rows.
-    assert len(sandboxes) == 25  # header + 24 rows
+    assert len(sandboxes) == 25  # header + 24 rows (sources count too)
     for column in ("sandbox_id", "create_sec", "usable_sec", "alive_sec", "cold_warm"):
         assert column in sandboxes[0]
-    stats_header = (tmp_path / "sandbox-stats.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("create_sec_p50", "create_sec_p99", "usable_sec_p99", "alive_sec_p99"):
+    # The overall summary.csv: every caliber's stats as columns.
+    stats_header = (tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
+    for column in ("create_sec_min", "create_sec_p50", "create_sec_p95", "create_sec_p99", "alive_sec_p99"):
         assert column in stats_header
-    assert len((tmp_path / "sandbox-stats.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials
+    assert len((tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials
