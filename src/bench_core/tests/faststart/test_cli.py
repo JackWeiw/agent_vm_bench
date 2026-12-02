@@ -1,6 +1,7 @@
 """Tests for the faststart CLI: dry-run, estimate, preflight, isolation, --run-trial."""
 from __future__ import annotations
 
+import csv
 import json
 
 from bench_core.faststart.cli import build_arg_parser, main
@@ -40,7 +41,7 @@ def test_estimate_returns_before_any_provider_call(tmp_path):
     rc = main(["--suite", str(suite), "--provider", "fake", "--estimate", "--output-root", str(out)])
     assert rc == 0
     assert (out / "plan.json").exists()
-    assert not (out / "trials.csv").exists()
+    assert not (out / "summary.csv").exists()
 
 
 def test_max_live_guard_fails_fast(tmp_path):
@@ -77,7 +78,7 @@ operations:
     out = tmp_path / "out-skip"
     rc = main(["--suite", str(suite), "--output-root", str(out)])
     assert rc == 1
-    assert (out / "trials.csv").exists()
+    assert (out / "summary.csv").exists()
     # The child must have actually run (not exited 0 silently): a real summary
     # exists under the trial dir with the fast-fail error classification.
     summaries = [p for p in out.rglob("summary.json")]
@@ -86,11 +87,11 @@ operations:
     assert summary["attempted"] == 2
     assert summary["succeeded"] == 0
     assert summary["sandbox_count"] == 0  # mock guard: nothing was created
-    assert summary["errors"] == {"server": 2}
+    assert summary["failed"] == 2  # per-request error detail lives in ops.jsonl
 
 
 def test_child_payload_carries_profile_resources():
-    from bench_core.faststart.cli import _create_profile_for
+    from bench_core.faststart.child import _create_profile_for
 
     profile = _create_profile_for({"template": "t", "image": "img", "resources": {"cpu": "2"}})
     assert profile.template == "t"
@@ -118,12 +119,10 @@ def test_run_trial_child_writes_summary(tmp_path):
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary["succeeded"] == 2
     assert summary["sandbox_count"] == 2
-    assert (tmp_path / "sandbox-lifetimes.jsonl").exists()
-    lifetimes = [
-        json.loads(line) for line in (tmp_path / "sandbox-lifetimes.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
-    assert len(lifetimes) == 2
-    assert all(entry["alive_sec"] is not None for entry in lifetimes)
+    assert (tmp_path / "sandboxes.csv").exists()
+    sandboxes = list(csv.DictReader(open(tmp_path / "sandboxes.csv", encoding="utf-8")))
+    assert len(sandboxes) == 2
+    assert all(entry["alive_sec"] not in (None, "") for entry in sandboxes)
 
 
 def test_full_fake_run_writes_all_artifacts(tmp_path):
@@ -131,13 +130,12 @@ def test_full_fake_run_writes_all_artifacts(tmp_path):
     out = tmp_path / "out-full"
     rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
     assert rc == 0
-    for name in ("trials.csv", "suite-summary.csv", "capability-matrix.json", "report.txt", "plan.json"):
+    for name in ("summary.csv", "sandboxes.csv", "capability-matrix.json", "report.txt", "plan.json"):
         assert (out / name).exists(), name
-    # trial artifacts live under the operation dir
     ops = list((out / "create").rglob("ops.jsonl"))
     assert len(ops) == 1
-    header = (out / "trials.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert "valid" in header and "sandbox_count" in header
+    header = (out / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
+    assert "valid" in header and "create_sec_p99" in header
 
 
 def test_help_mentions_faststart_knobs():
@@ -175,7 +173,7 @@ def test_build_provider_exports_provider_env(tmp_path, monkeypatch):
 
     base = tmp_path / "base.yaml"
     base.write_text(
-        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://marker-host:1234"\n',
+        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://marker-host:1234\"\n",
         encoding="utf-8",
     )
     suite = SuiteConfig(provider="aenv", base_config=str(base))
@@ -185,10 +183,48 @@ def test_build_provider_exports_provider_env(tmp_path, monkeypatch):
     assert os.environ.get("E2B_API_URL") == "http://marker-host:1234"
 
 
+def test_suite_inline_provider_block_reaches_the_provider(tmp_path, monkeypatch):
+    """The self-contained suite form: the provider block lives directly in the
+    suite YAML and reaches the provider (no base_config file needed)."""
+    import os
+
+    from bench_core.faststart.cli import _build_provider
+    from bench_core.faststart.config import load_suite
+
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        "provider: aenv\naenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://inline-host:1234\"\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(suite_yaml)
+    monkeypatch.delenv("E2B_API_URL", raising=False)
+    _build_provider("aenv", suite)
+    assert os.environ.get("E2B_API_URL") == "http://inline-host:1234"
+
+
+def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
+    """Review I4: a relative base_config resolves against the suite's directory,
+    not the driver's CWD (mirrors image_list_file)."""
+    import os
+
+    from bench_core.faststart.cli import _build_provider
+    from bench_core.faststart.config import SuiteConfig
+
+    (tmp_path / "base.yaml").write_text(
+        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://rel-host:1234\"\n",
+        encoding="utf-8",
+    )
+    suite = SuiteConfig(provider="aenv", base_config="base.yaml", path=tmp_path / "suite.yaml")
+    monkeypatch.delenv("E2B_API_URL", raising=False)
+    monkeypatch.chdir(tmp_path.parent)  # NOT the suite's directory
+    _build_provider("aenv", suite)
+    assert os.environ.get("E2B_API_URL") == "http://rel-host:1234"
+
+
 def test_shipped_suites_dry_run_clean(tmp_path):
     """Review T3: every shipped suite x its provider must plan cleanly. Dry-run
     never constructs a provider, so this costs nothing and catches suite rot
-    (missing base_config, renamed config keys, unsupported profile fields)."""
+    (placeholder drift, renamed config keys, unsupported profile fields)."""
     from bench_core.faststart.cli import main
 
     for suite, provider in (
@@ -201,48 +237,42 @@ def test_shipped_suites_dry_run_clean(tmp_path):
         assert (out / "plan.json").exists()
 
 
-def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
-    """Review I4: a relative base_config resolves against the suite's directory,
-    not the driver's CWD (mirrors image_list_file)."""
+def test_profiles_optional_derives_default(tmp_path, monkeypatch):
+    """Review #5: an omitted profiles section derives one default profile from
+    the selected provider's template/image."""
     import os
 
     from bench_core.faststart.cli import _build_provider
-    from bench_core.faststart.config import SuiteConfig
+    from bench_core.faststart.config import load_suite
 
-    (tmp_path / "base.yaml").write_text(
-        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://rel-host:1234"\n',
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        "provider: aenv\naenv:\n  template: derived-tpl\n  env:\n    E2B_API_URL: \"http://derived:1234\"\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )
-    suite = SuiteConfig(provider="aenv", base_config="base.yaml", path=tmp_path / "suite.yaml")
+    suite = load_suite(suite_yaml)
+    assert list(suite.profiles) == ["default"]
+    assert suite.profiles["default"].template == "derived-tpl"
     monkeypatch.delenv("E2B_API_URL", raising=False)
-    monkeypatch.chdir(tmp_path.parent)  # NOT the suite's directory
     _build_provider("aenv", suite)
-    assert os.environ.get("E2B_API_URL") == "http://rel-host:1234"
+    assert os.environ.get("E2B_API_URL") == "http://derived:1234"
 
 
-def test_suite_summary_medians_compute():
-    """Review regression: _suite_summary_rows received RAW summaries and read
-    the flattened-only latency keys, so api/usable median columns were always
-    empty. It must flatten via _trial_row first."""
-    from bench_core.faststart.cli import _suite_summary_rows
+def test_profiles_from_pattern_expands(tmp_path):
+    """Review #2: profiles_from pattern+count expands N labelled profiles."""
+    from bench_core.faststart.config import load_suite
 
-    raw = {
-        "operation": "create",
-        "profile": "s1",
-        "concurrency": 1,
-        "attempted": 2,
-        "succeeded": 2,
-        "failed": 0,
-        "api_sec": {"min": 0.05, "p50": 0.1, "p95": 0.15, "p99": 0.2, "max": 0.2},
-        "usable_sec": {"p50": 0.3, "p99": 0.4},
-        "sandbox_alive_sec": {"p50": 1.0},
-        "throughput_ops_per_sec": 5.0,
-        "valid": True,
-    }
-    rows = _suite_summary_rows([raw])
-    row = rows[0]
-    assert row["api_p50_sec_median"] == 0.1
-    assert row["api_p99_sec_median"] == 0.2
-    assert row["usable_p50_sec_median"] is not None
-    assert row["throughput_median"] == 5.0
-    assert row["valid"] is True
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        'provider: fake\n'
+        'profiles_from:\n'
+        '  pattern: "registry.local/img-{i:03d}:latest"\n'
+        '  count: 3\n'
+        '  label_prefix: img\n'
+        'operations:\n  create: {concurrency: [1], requests: [3]}\n',
+        encoding="utf-8",
+    )
+    suite = load_suite(suite_yaml)
+    assert sorted(suite.profiles) == ["img000", "img001", "img002"]
+    assert suite.profiles["img001"].template == "registry.local/img-001:latest"

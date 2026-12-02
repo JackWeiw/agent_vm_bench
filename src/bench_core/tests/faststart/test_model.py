@@ -72,7 +72,7 @@ def test_op_request_slot_sentinel() -> None:
 def test_workload_defaults() -> None:
     wl = Workload(concurrency=4)
     assert wl.slots == 0
-    assert wl.rounds == 1
+    assert wl.iterations == 1
     assert wl.recycle is None
     assert wl.verify == "none"
     assert wl.images == ()
