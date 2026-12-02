@@ -12,8 +12,10 @@ Timelines are kept separate on purpose: ``setup_sec`` / ``teardown_sec`` /
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 from bench_core.faststart.model import (
@@ -84,9 +86,20 @@ class SourcePool:
 
     def __post_init__(self) -> None:
         self.sources = [SourceSlot(i) for i in range(self.slots)]
+        # One lock per source: calls that mutate or checkpoint a source must
+        # not run concurrently on it (AENV refuses a fork while the source is
+        # in forking state with HTTP 409 "sandbox cannot be forked from
+        # forking state"). Requests > slots map several calls onto one source,
+        # so the driver queues them per source instead of racing.
+        self._slot_locks = [threading.Lock() for _ in range(self.slots)]
 
     def source(self, slot: int) -> SourceSlot:
         return self.sources[slot]
+
+    def slot_guard(self, slot: int):
+        """Serialize source-mutating calls per slot (no-op for an unknown slot)."""
+        lock = self._slot_locks[slot] if 0 <= slot < len(self._slot_locks) else None
+        return lock if lock is not None else nullcontext()
 
     def add_target(self, target) -> None:
         self.targets.append(target)
@@ -169,13 +182,16 @@ def _invoke(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: So
         profile = CreateProfile(template=None, image=req.image) if req.image else None
         return verbs.create(req.index, req.slot, profile=profile)
     if verb.value == "snapshot":
-        return verbs.snapshot(req.index, slot.instance)
+        with pool.slot_guard(req.slot):
+            return verbs.snapshot(req.index, slot.instance)
     if verb.value == "restore":
         return verbs.restore(req.index, slot.snapshot_ref, req.slot)
     if verb.value == "rollback":
-        return verbs.rollback(req.index, slot.instance, slot.snapshot_ref)
+        with pool.slot_guard(req.slot):
+            return verbs.rollback(req.index, slot.instance, slot.snapshot_ref)
     if verb.value == "clone":
-        return verbs.clone(req.index, slot.instance, req.slot)
+        with pool.slot_guard(req.slot):
+            return verbs.clone(req.index, slot.instance, req.slot)
     if verb.value == "pause":
         result = verbs.pause(req.index, slot.instance)
         pool.mark_consumed(req.slot)

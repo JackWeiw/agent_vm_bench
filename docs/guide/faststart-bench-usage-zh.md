@@ -38,7 +38,7 @@ pause      1            0.068       0.068       0.068       —           5.1   
 resume     1            0.211       0.211       0.211       0.226       5.4
 
 report.txt（每个 trial 附分位行：op=操作本身的耗时、usable=创建到可用、alive=沙箱总存活）
-create  c=1  succeeded=4/4 tps=6.827 valid=True
+create  c=1  ok=4/4 tps=6.827 valid=True
     op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1

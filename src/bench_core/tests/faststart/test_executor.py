@@ -1,6 +1,9 @@
 """Tests for the faststart executor: SourcePool, run_trial, marker verification, lifetimes."""
 from __future__ import annotations
 
+import threading
+import time
+
 from bench_core.faststart.executor import (
     MARKER_PATH,
     SourcePool,
@@ -332,3 +335,38 @@ def test_open_sandboxes_are_flushed_to_the_ledger():
     assert entries[open_inst.id]["kill_status"] == "open"
     assert entries[open_inst.id]["alive_sec"] is None
     assert entries[open_inst.id]["created_at"] is not None
+
+
+def test_clone_queues_per_source_instead_of_racing():
+    """AENV refuses a fork while the same source is forking (HTTP 409). With
+    requests > slots, several requests map onto one source; the driver's
+    per-slot guard must keep at most one fork in flight per source so every
+    request still succeeds instead of being failed by a driver-induced race."""
+
+    class ForkGuardFake(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self._busy: set[int] = set()
+            self._lock = threading.Lock()
+            self.max_parallel_per_source = 0
+
+        def clone(self, inst, index, *, profile=None, metadata=None, probe_ready=True):
+            with self._lock:
+                if inst.index in self._busy:
+                    raise RuntimeError("409: sandbox cannot be forked from forking state")
+                self._busy.add(inst.index)
+                self.max_parallel_per_source = max(self.max_parallel_per_source, len(self._busy))
+            try:
+                time.sleep(0.01)
+                return super().clone(inst, index, profile=profile, metadata=metadata, probe_ready=probe_ready)
+            finally:
+                with self._lock:
+                    self._busy.discard(inst.index)
+
+    p = ForkGuardFake()
+    verbs = _verbs(p, operation="clone")
+    wl = Workload(concurrency=4, slots=1, requests=8)
+    result = run_trial(OPERATIONS["clone"], wl, verbs, Timeouts(), Readiness(enabled=False), Verification())
+    assert result.succeeded == 8
+    assert result.failed == 0
+    assert p.max_parallel_per_source == 1

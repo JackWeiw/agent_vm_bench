@@ -346,9 +346,15 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
     """Human-readable run report: per-trial lines with full stats + risk flags + matrix."""
     lines = ["=" * 70, "faststart-bench report", "=" * 70]
     for summary in summaries:
+        # A trial that never dispatched (e.g. prepare failed) reads as
+        # "ok=- (invalid: ...)" instead of the ambiguous "ok=0/0".
+        if summary.get("attempted") == 0 and summary.get("invalid_reason"):
+            ok_token = f"ok=- (invalid: {str(summary['invalid_reason'])[:60]})"
+        else:
+            ok_token = f"ok={summary['succeeded']}/{summary['attempted']}"
         lines.append(
             f"{summary['operation']:12} c={summary['concurrency']!s:<4} "
-            f"succeeded={summary['succeeded']}/{summary['attempted']} "
+            f"{ok_token} "
             f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
         )
         # Every operation's own timing set: min / p50 / p95 / p99 / max for
