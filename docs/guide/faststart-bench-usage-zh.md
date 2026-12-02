@@ -147,8 +147,10 @@ provider: aenv                             # 用哪个后端
 isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # 每个 trial 回收后、下一个开始前的 calm-down（秒）
 max_live: null                             # 估算存活峰值超限就 fail-fast
+base_config: null                          # 可选：外部 YAML 里放 provider 连接块；本文件同名块优先
 
 readiness:                                 # 驱动自己的就绪探测（provider 一律不做内部等待）
+  enabled: true                            # false = 不做探测（usable_sec 记 fallback）
   interval_start_ms: 50                    # 首次探测间隔
   backoff: 1.5                             # 退避系数
   interval_max_ms: 1000                    # 间隔上限
@@ -160,6 +162,8 @@ verification:                              # default_mode: none|sample|all, samp
 ```
 
 校验规则是操作表驱动的、写错就报错：`hold_sec` 只允许 pause/resume；镜像相关键只允许 multi_image；`recycle` 只允许可回收操作；pause/resume 强制 `iterations=1` 且 `requests<=slots`（一个源只服务一次）；`verify` 只允许有校验类型的操作。
+
+操作体可用键：`concurrency`、`requests`、`iterations`（每请求重复次数；不给 `requests` 时请求数 = slots × iterations）、`repeats`（整 trial 重复次数）、`slots`（源沙箱数，默认 = concurrency）、`hold_sec`、`recycle`、`grid`（`product` 默认 / `zip`）、`restore_source`、`verify`（`none|sample|all`，覆盖全局模式）、`image_list_file` / `image_pattern` / `image_count` / `replicas`（仅 multi_image）。
 
 ---
 
@@ -269,6 +273,8 @@ sandboxsched:
     cpu: "1"
     memory: "2Gi"
   ready_timeout: 300                 # 可选：端点发布等待（大舰队调大）
+  use_server_proxy: false            # 可选：端点不可直连时走服务端代理
+  envd_port: 49983                   # 可选：沙箱内 envd 端口
 ```
 
 ### docker（本地 daemon，已实测 create 路径）
@@ -293,6 +299,21 @@ e2b:
     E2B_API_KEY: "your_e2b_api_key_here"
     E2B_DOMAIN: "e2b.app"
 ```
+
+### cubesandbox（CubeSandbox 服务，SDK 0.7.0）
+
+```yaml
+cubesandbox:
+  template: "your-template-id"      # 必填：模板 ID（或 env.CUBE_TEMPLATE_ID）
+  timeout: 86400                    # 可选：沙箱空闲 TTL（秒）
+  request_timeout: 30               # 可选：控制面 HTTP 超时（秒）
+  env:
+    CUBE_API_URL: "http://127.0.0.1:3000"
+    CUBE_API_KEY: "your_key_here"
+    CUBE_SANDBOX_DOMAIN: "cube.app"
+```
+
+安装：`pip install '.[cubesandbox]'`。
 
 ### 版本与凭证铁律
 

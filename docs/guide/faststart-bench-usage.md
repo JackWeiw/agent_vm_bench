@@ -149,8 +149,10 @@ provider: aenv                             # which backend
 isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # calm-down after each trial's teardown (seconds)
 max_live: null                             # fail fast when the estimated live peak exceeds this
+base_config: null                          # optional external YAML with provider blocks; inline blocks win
 
 readiness:                                 # the DRIVER's readiness probe (providers never poll internally)
+  enabled: true                            # false = no probe (usable_sec recorded as fallback)
   interval_start_ms: 50                    # first probe delay
   backoff: 1.5                             # backoff factor
   interval_max_ms: 1000                    # interval cap
@@ -162,6 +164,8 @@ verification:                              # default_mode: none|sample|all, samp
 ```
 
 Validation is operation-table-driven and fails fast: `hold_sec` only on pause/resume; image keys only on multi_image; `recycle` only on the recyclable rows; pause/resume force `iterations=1` and `requests<=slots` (one source serves one call); `verify` only on operations that have a verify check.
+
+Operation bodies accept: `concurrency`, `requests`, `iterations` (repeats per request; request count = slots × iterations when `requests` is absent), `repeats` (whole-trial repeats), `slots` (source sandboxes; default = concurrency), `hold_sec`, `recycle`, `grid` (`product` default / `zip`), `restore_source`, `verify` (`none|sample|all`, overrides the global mode), `image_list_file` / `image_pattern` / `image_count` / `replicas` (multi_image only).
 
 ---
 
@@ -234,7 +238,8 @@ The driver runs the provider's `prepare_env()` before any SDK call (same as `ben
 
 - **aenv (this host :8000)**: `E2B_API_URL` is the control plane, `E2B_SANDBOX_URL` the data plane (envd proxy) — **both must point at the server**. The `template` field takes the template **name** registered on the server (`GET /templates` -> `names`; this deployment: `swerebench-arm64-aftership-clickhouse-sql-parser`, live-verified). A snapshot id is also accepted where a checkpoint reference is expected (restore), but the suite's `template:` should be the name. Real key: `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo.
 - **SDK versions are pinned** (`pyproject.toml`): `e2b==2.46.0` (2.47+ changed the create shape and gets 405s from AENV), `opensandbox==1.2.0`. The interpreter running `faststart-bench` needs the selected provider's SDK — if it is missing, the provider silently falls back to its import mock and faststart **fails fast** with `mock sandbox id ... install 'e2b==2.46.0'` instead of measuring garbage.
-- **sandboxsched**: `domain: "<host>:<port>"` must point at a reachable OpenSandbox server (default `localhost:8080` — none runs locally); `sandbox_group` is REQUIRED; auth via `OPEN_SANDBOX_API_KEY` in the shell or `api_key:` in the block.
+- **sandboxsched**: `domain: "<host>:<port>"` must point at a reachable OpenSandbox server (default `localhost:8080` — none runs locally); `sandbox_group` is REQUIRED; auth via `OPEN_SANDBOX_API_KEY` in the shell or `api_key:` in the block. Optional: `ready_timeout` (endpoint publication wait, default 300), `use_server_proxy` (route exec through the server when sandbox endpoints are not directly routable), `envd_port` (default 49983).
+- **cubesandbox**: `cubesandbox:` block — `template` (template ID), `timeout` (sandbox idle TTL, seconds), `request_timeout` (bound on control-plane HTTP calls, seconds), `env` (`CUBE_API_URL` / `CUBE_API_KEY` / `CUBE_SANDBOX_DOMAIN`); requires `pip install '.[cubesandbox]'`.
 - Every sandbox is created with metadata `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`; backends implementing `cleanup_managed` (sandboxsched) can reap exactly this run's resources with it.
 
 ## 8. Isolation and verification

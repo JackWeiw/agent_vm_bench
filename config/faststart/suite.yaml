@@ -8,10 +8,13 @@
 #   aenv/e2b  → ~/.e2b/config.json（{"teamApiKey": "e2b_..."}）
 #   sandboxsched → shell 环境变量 OPEN_SANDBOX_API_KEY
 
-provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b
+provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b | cubesandbox
 isolation: auto           # auto = fake/docker 进程内，其余每 trial 子进程（卡死可杀）
 cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前的 calm-down 秒数
                           # （回收抖动会影响下一批测量；--cooldown-sec 可覆盖）
+max_live: null            # 可选：估算存活峰值超过它就拒绝运行（保护后端）
+# base_config: "bench.yaml" # 可选：provider 连接块放在外部 YAML（bench-core 同款
+#                           #   配置）；本文件里的同名 provider 块优先级更高
 
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
@@ -21,6 +24,9 @@ aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
                           # 本机部署注册的就是这个名字（创建/快照/恢复均实测）
   create_timeout: 86400   # 服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"
+  # snapshot_dir: "..."   # 可选：挂起快照统计目录（AENV 宿主路径）
+  # aenv_home_path: "..." # 可选：AENV home（持久化沙箱树位置）
+  # ccl_bind: false       # 可选：AENV 宿主侧 CCL/NUMA 亲和（需 root）
   env:
     E2B_API_URL: "http://localhost:8000"       # 控制面（创建/暂停/恢复）
     E2B_SANDBOX_URL: "http://127.0.0.1:8000"   # 数据面（envd 代理，exec 探测走这里，必须可达）
@@ -29,6 +35,7 @@ aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
     E2B_DOMAIN: "e2b.app"
 
 aenv_go:                  # AENV Go worker 客户端（gitcode 主线），空块 = 继承上面的 aenv 块
+  # go_client_bin: "/path/to/go-client/bin"  # 可选：worker 二进制路径（默认 build.sh 产物）
   # 前提：bash go-client/build.sh（缺二进制直接报错，不回退 e2b SDK）
 
 sandboxsched:             # OpenSandbox 服务（快照/恢复/多镜像也支持）
@@ -37,7 +44,11 @@ sandboxsched:             # OpenSandbox 服务（快照/恢复/多镜像也支�
   sandbox_group: "sg-faststart"     # 必填：extensions.sandboxGroup，缺了服务端 400
   domain: "localhost:8080"          # OpenSandbox 服务器地址
   protocol: "http"
-  # api_key: "your_key_here"        # 服务端开鉴权才需要
+  ready_timeout: 300                # 可选：创建后端点发布等待（大舰队调大）
+  # sandbox_ids_file: "sandboxs_sched.txt"  # 可选：detect 模式落盘文件
+  # api_key: "your_key_here"        # 可选：服务端开鉴权才需要
+  # use_server_proxy: false         # 可选：端点不可直连时走服务端代理
+  # envd_port: 49983                # 可选：沙箱内 envd 端口
   resource:
     cpu: "1"
     memory: "2Gi"
@@ -57,9 +68,19 @@ e2b:
     E2B_API_KEY: "your_e2b_api_key_here"
     E2B_DOMAIN: "e2b.app"
 
+cubesandbox:              # CubeSandbox 服务（create/pause/resume；SDK 0.7.0）
+  template: "your-template-id"      # 模板 ID（或 env.CUBE_TEMPLATE_ID）
+  timeout: 86400                    # 沙箱空闲 TTL（秒）
+  request_timeout: 30               # SDK 控制面 HTTP 超时（秒）
+  env:
+    CUBE_API_URL: "http://127.0.0.1:3000"
+    CUBE_API_KEY: "your_key_here"
+    CUBE_SANDBOX_DOMAIN: "cube.app"
+
 # ══════════════════ 就绪探测（驱动侧，provider 一律不做内部等待）══════════════════
 
 readiness:
+  enabled: true           # false = 不做就绪探测（usable_sec 记 fallback，不阻塞）
   interval_start_ms: 100  # 首次探测延迟
   backoff: 1.5            # 退避系数
   interval_max_ms: 1000   # 间隔上限
@@ -84,6 +105,20 @@ verification:
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # 每个操作一段，键一行一个（不要写成 {…} 内联）。--operations 过滤。
+# 操作体可选键（按操作限制，写错直接报错）：
+#   concurrency  并发数列表（每个值一个 trial）
+#   requests     请求数列表（与 concurrency 按 grid 配对）
+#   iterations   每请求重复次数；不给 requests 时请求数 = slots × iterations
+#   repeats      整个 trial 重复次数（结果并列输出，summary 取各次）
+#   slots        源沙箱数（有源操作，默认 = concurrency；pause/resume 的
+#                requests 必须 ≤ slots——一个源只服务一次）
+#   hold_sec     pause/resume 的挂起停留秒数
+#   recycle      是否逐请求回收（默认 false，批 teardown 统一回收）
+#   grid         concurrency × requests 的配对方式：product（默认，全叉积）
+#                或 zip（按位配对，见下方示例）
+#   restore_source  restore 用：shared（共享快照并发恢复）| independent
+#   verify       本操作的校验模式：none | sample | all（覆盖全局 verification）
+#   image_list_file / image_pattern / image_count / replicas  multi_image 专用
 # concurrency/requests 同时给列表时，由 grid 决定怎么配对（默认 product）：
 #   grid: product（默认）= 全叉积：concurrency × requests 每种组合各跑一个 trial
 #       例：concurrency [1, 10]，requests [5, 50] → (1,5) (1,50) (10,5) (10,50)，共 4 个
