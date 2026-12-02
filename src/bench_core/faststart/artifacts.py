@@ -1,10 +1,13 @@
-"""faststart artifacts: ops.jsonl (truth) + summary/CSV/report projections + sandbox lifetimes.
+"""faststart artifacts: two layers, all self-explanatory.
 
-Every artifact is a pure projection of the per-call :class:`OpResult` rows and
-the trial-level :class:`TrialResult`; nothing recomputes timings. The per-
-sandbox execution-time ledger (:meth:`ProviderVerbs.lifetimes`) projects into
-``sandbox-lifetimes.jsonl`` -- one row per sandbox with its full execution
-window -- plus lifetime percentiles in the trial summary.
+Per batch (trial dir): ``ops.jsonl`` (raw truth, one row per timed call),
+``summary.json`` (this batch's summary -- flat min/p50/p90/p95/p99/avg/max for
+every caliber), ``sandboxes.csv`` (this batch's per-sandbox startup times).
+Run root: ``summary.csv`` (the overall summary -- one flat row per trial),
+``sandboxes.csv`` (every sandbox of the run), ``report.txt`` (human summary).
+
+Every artifact is a projection of the per-call :class:`OpResult` rows and the
+trial-level :class:`TrialResult`; nothing recomputes timings.
 """
 from __future__ import annotations
 
@@ -15,6 +18,66 @@ from pathlib import Path
 from bench_core.faststart.executor import TrialResult
 from bench_core.faststart.model import VerifyStatus
 from bench_core.utils import _atomic_write_text, calc_percentiles
+
+# Percentile keys every caliber carries (calc_percentiles order).
+_STAT_KEYS = ("min", "p50", "p90", "p95", "p99", "avg", "max")
+# (column prefix, summary dict key) for the three timing calibers.
+_CALIBERS = (
+    ("create_sec", "api_sec"),  # the sandbox creation API call
+    ("usable_sec", "usable_sec"),  # creation -> first probe success (total boot time)
+    ("alive_sec", "sandbox_alive_sec"),  # creation -> kill (the sandbox's total execution time)
+)
+
+
+def _flat_stats(summary: dict) -> dict:
+    """Flatten the three caliber percentile dicts into create_sec_min/... columns.
+
+    Accepts BOTH summary shapes: the in-process aggregate (nested ``api_sec``
+    etc.) and the subprocess child's flat ``summary.json`` (which already
+    carries ``create_sec_min`` etc. at the top level) -- the latter passes
+    through untouched, so the run-root summary.csv keeps the child's numbers.
+    """
+    out: dict = {}
+    for prefix, key in _CALIBERS:
+        percentiles = summary.get(key)
+        if percentiles is None:
+            percentiles = {stat: summary.get(f"{prefix}_{stat}") for stat in _STAT_KEYS}
+        for stat in _STAT_KEYS:
+            out[f"{prefix}_{stat}"] = percentiles.get(stat)
+    return out
+
+
+def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
+    """One flat row per trial: meta + all calibers + outcome -- the summary shape.
+
+    Used for both the per-batch ``summary.json`` and the run-root
+    ``summary.csv`` so the two surfaces read identically.
+    """
+    row = {
+        "operation": summary.get("operation"),
+        "profile": summary.get("profile"),
+        "concurrency": summary.get("concurrency"),
+        "requests": summary.get("requests"),
+        "repeat": summary.get("repeat"),
+        "attempted": summary.get("attempted"),
+        "succeeded": summary.get("succeeded"),
+        "failed": summary.get("failed"),
+        "throughput_ops_per_sec": summary.get("throughput_ops_per_sec"),
+        "probe_count": summary.get("probe_count"),
+        "probe_sec_sum": summary.get("probe_sec_sum"),
+        "dispose_error_count": summary.get("dispose_error_count"),
+        "usable_native_count": summary.get("usable_native_count"),
+        "usable_fallback_count": summary.get("usable_fallback_count"),
+        "usable_native_fraction": summary.get("usable_native_fraction"),
+        "sandbox_count": summary.get("sandbox_count"),
+        "scoped_cleanup": summary.get("scoped_cleanup"),
+        "leak_risk": summary.get("leak_risk"),
+        "valid": summary.get("valid"),
+        "invalid_reason": summary.get("invalid_reason"),
+        "trial_dir": trial_dir,
+    }
+    row.update(_flat_stats(summary))
+    return row
 
 
 def _op_row(result) -> dict:
@@ -42,207 +105,6 @@ def _op_row(result) -> dict:
         "error_type": result.error_type,
         "error": result.error,
     }
-
-
-def write_trial_artifacts(
-    trial_dir: Path,
-    operation: str,
-    profile: str,
-    concurrency: int,
-    requests: int,
-    repeat: int,
-    result: TrialResult,
-    *,
-    lifetimes: list[dict] | None = None,
-    verify_mode: str = "none",
-) -> Path:
-    """Write ``ops.jsonl`` + ``summary.json`` (+ ``sandbox-lifetimes.jsonl``) for one trial."""
-    trial_dir.mkdir(parents=True, exist_ok=True)
-    with open(trial_dir / "ops.jsonl", "w", encoding="utf-8") as handle:
-        for item in result.results:
-            item.operation = operation
-            item.profile = profile
-            item.concurrency = concurrency
-            handle.write(json.dumps(_op_row(item), ensure_ascii=False) + "\n")
-    summary = aggregate_trials(
-        [result],
-        operation=operation,
-        profile=profile,
-        concurrency=concurrency,
-        requests=requests,
-        repeat=repeat,
-        lifetimes=lifetimes,
-        verify_mode=verify_mode,
-    )
-    path = trial_dir / "summary.json"
-    _atomic_write_text(path, json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
-    if lifetimes is not None:
-        write_sandbox_lifetimes(trial_dir, lifetimes)
-    return path
-
-
-def write_sandbox_lifetimes(trial_dir: Path, lifetimes: list[dict]) -> Path:
-    """One row per sandbox: created_at / killed_at / alive_sec / origin / kill_status.
-
-    This is the "execution time of every sandbox" record the run guarantees:
-    written even when the trial is invalid, so a partially torn-down run still
-    accounts for every sandbox it created.
-    """
-    trial_dir.mkdir(parents=True, exist_ok=True)
-    with open(trial_dir / "sandbox-lifetimes.jsonl", "w", encoding="utf-8") as handle:
-        for entry in lifetimes:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return trial_dir / "sandbox-lifetimes.jsonl"
-
-
-# ------------------------------------------------------------------ sandbox tables
-# One row per sandbox for the whole run: the lifetime record joined with the
-# call that created it, so "this sandbox's creation time / usable time / total
-# lifetime" is one flat filterable table instead of a manual jsonl join.
-_SANDBOXES_CSV_COLUMNS = [
-    "run_id",
-    "trial_id",
-    "operation",
-    "profile",
-    "concurrency",
-    "repeat",
-    "sandbox_id",
-    "origin",
-    "image",
-    "replica",
-    "wave",
-    "cold_warm",
-    "created_at",
-    "killed_at",
-    "alive_sec",
-    "create_sec",
-    "usable_sec",
-    "probe_count",
-    "probe_sec",
-    "op_status",
-    "kill_status",
-]
-
-
-def sandbox_rows_for_trial(
-    trial_dir: Path,
-    *,
-    run_id: str,
-    trial_id: str,
-    operation: str,
-    profile: str,
-    concurrency: int,
-    repeat: int,
-) -> list[dict]:
-    """One row per sandbox: lifetime record + its creating call's timings.
-
-    ``create_sec`` (the bare provider call) and ``usable_sec`` (create -> first
-    probe success) come from the ops.jsonl row of the call that created the
-    sandbox (``origin=request``). Prepare-sourced sandboxes (pause/resume/
-    rollback sources, ``origin=prepare``) were created untimed before the
-    window, so those columns stay empty for them; ``alive_sec`` is always the
-    sandbox's own creation->kill window.
-    """
-    lifetimes_path = trial_dir / "sandbox-lifetimes.jsonl"
-    if not lifetimes_path.exists():
-        return []
-    lifetimes = [json.loads(line) for line in lifetimes_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    ops_path = trial_dir / "ops.jsonl"
-    ops = (
-        [json.loads(line) for line in ops_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if ops_path.exists()
-        else []
-    )
-    created_ops = {row["sandbox_id"]: row for row in ops if row.get("sandbox_id")}
-    rows = []
-    for entry in lifetimes:
-        sandbox_id = entry.get("sandbox_id", "")
-        creating = created_ops.get(sandbox_id) if entry.get("origin") == "request" else None
-        wave = (creating or {}).get("wave")
-        rows.append(
-            {
-                "run_id": run_id,
-                "trial_id": trial_id,
-                "operation": operation,
-                "profile": profile,
-                "concurrency": concurrency,
-                "repeat": repeat,
-                "sandbox_id": sandbox_id,
-                "origin": entry.get("origin"),
-                "image": (creating or {}).get("image"),
-                "replica": (creating or {}).get("replica"),
-                "wave": wave,
-                "cold_warm": ("cold" if wave == 0 else "warm") if wave is not None else "",
-                "created_at": entry.get("created_at"),
-                "killed_at": entry.get("killed_at"),
-                "alive_sec": entry.get("alive_sec"),
-                "create_sec": (creating or {}).get("api_sec"),
-                "usable_sec": (creating or {}).get("usable_sec"),
-                "probe_count": (creating or {}).get("probe_count"),
-                "probe_sec": (creating or {}).get("probe_sec"),
-                "op_status": (creating or {}).get("status"),
-                "kill_status": entry.get("kill_status"),
-            }
-        )
-    return rows
-
-
-def write_sandboxes_csv(path: Path, rows: list[dict]) -> None:
-    """The per-sandbox table for a run (one row per sandbox, all trials)."""
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_SANDBOXES_CSV_COLUMNS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-_STATS_KEYS = ["min", "p50", "p90", "p95", "p99", "avg", "max"]
-_SANDBOX_STATS_COLUMNS = (
-    ["operation", "profile", "concurrency", "repeat", "sandbox_count"]
-    + [f"create_sec_{key}" for key in _STATS_KEYS]
-    + [f"usable_sec_{key}" for key in _STATS_KEYS]
-    + [f"alive_sec_{key}" for key in _STATS_KEYS]
-)
-
-
-def sandbox_stats_rows(summaries: list[dict]) -> list[dict]:
-    """Flatten each summary's create/usable/alive percentile dicts into one wide row per trial.
-
-    Three calibers, each with min/p50/p90/p95/p99/avg/max: ``create_sec`` (the
-    sandbox creation API call), ``usable_sec`` (creation -> usable), and
-    ``alive_sec`` (creation -> kill, the sandbox's total execution time).
-    """
-    rows = []
-    for summary in summaries:
-        row = {
-            "operation": summary.get("operation"),
-            "profile": summary.get("profile"),
-            "concurrency": summary.get("concurrency"),
-            "repeat": summary.get("repeat"),
-            "sandbox_count": summary.get("sandbox_count"),
-        }
-        for prefix, key in (
-            ("create_sec", "api_sec"),
-            ("usable_sec", "usable_sec"),
-            ("alive_sec", "sandbox_alive_sec"),
-        ):
-            percentiles = summary.get(key) or {}
-            for stat in _STATS_KEYS:
-                row[f"{prefix}_{stat}"] = percentiles.get(stat)
-        rows.append(row)
-    return rows
-
-
-def write_sandbox_stats_csv(path: Path, rows: list[dict]) -> None:
-    """The per-trial percentile table (create/usable/alive, all stats as columns)."""
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_SANDBOX_STATS_COLUMNS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def _lifetime_percentiles(lifetimes: list[dict]) -> dict:
-    alive = [entry["alive_sec"] for entry in lifetimes if entry.get("alive_sec") is not None]
-    return calc_percentiles(alive) if alive else {}
 
 
 def aggregate_trials(
@@ -309,7 +171,117 @@ def aggregate_trials(
     }
 
 
-_TRIALS_CSV_COLUMNS = [
+def _lifetime_percentiles(lifetimes: list[dict]) -> dict:
+    alive = [entry["alive_sec"] for entry in lifetimes if entry.get("alive_sec") is not None]
+    return calc_percentiles(alive) if alive else {}
+
+
+# ---------------------------------------------------------------- per-batch artifacts
+def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
+    """Join each sandbox's lifetime record with the call that created it.
+
+    ``create_sec`` / ``usable_sec`` come from the creating OpResult
+    (origin=request); prepare-sourced sandboxes (pause/resume/rollback
+    sources, origin=prepare) were created untimed before the window, so those
+    columns stay empty -- ``alive_sec`` is always the sandbox's own
+    creation->kill window.
+    """
+    created = {r.sandbox_id: r for r in results if r.sandbox_id}
+    rows = []
+    for entry in lifetimes:
+        sandbox_id = entry.get("sandbox_id", "")
+        origin = entry.get("origin")
+        creating = created.get(sandbox_id) if origin == "request" else None
+        wave = creating.wave if creating is not None else None
+        rows.append(
+            {
+                "sandbox_id": sandbox_id,
+                "origin": origin,
+                "image": creating.image if creating is not None else None,
+                "replica": creating.replica if creating is not None else None,
+                "wave": wave,
+                "cold_warm": ("cold" if wave == 0 else "warm") if wave is not None else "",
+                "created_at": entry.get("created_at"),
+                "killed_at": entry.get("killed_at"),
+                "alive_sec": entry.get("alive_sec"),
+                "create_sec": creating.api_sec if creating is not None else None,
+                "usable_sec": creating.usable_sec if creating is not None else None,
+                "probe_count": creating.probe_count if creating is not None else None,
+                "op_status": creating.status.value if creating is not None else None,
+                "kill_status": entry.get("kill_status"),
+            }
+        )
+    return rows
+
+
+_SANDBOXES_COLUMNS = [
+    "sandbox_id",
+    "origin",
+    "image",
+    "replica",
+    "wave",
+    "cold_warm",
+    "created_at",
+    "killed_at",
+    "alive_sec",
+    "create_sec",
+    "usable_sec",
+    "probe_count",
+    "op_status",
+    "kill_status",
+]
+
+
+def write_sandboxes_csv(path: Path, rows: list[dict]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=_SANDBOXES_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def write_trial_artifacts(
+    trial_dir: Path,
+    operation: str,
+    profile: str,
+    concurrency: int,
+    requests: int,
+    repeat: int,
+    result: TrialResult,
+    *,
+    lifetimes: list[dict] | None = None,
+    verify_mode: str = "none",
+) -> Path:
+    """Write this batch's three artifacts: ops.jsonl, summary.json, sandboxes.csv."""
+    trial_dir.mkdir(parents=True, exist_ok=True)
+    lifetimes = lifetimes if lifetimes is not None else []
+    with open(trial_dir / "ops.jsonl", "w", encoding="utf-8") as handle:
+        for item in result.results:
+            item.operation = operation
+            item.profile = profile
+            item.concurrency = concurrency
+            handle.write(json.dumps(_op_row(item), ensure_ascii=False) + "\n")
+    summary = aggregate_trials(
+        [result],
+        operation=operation,
+        profile=profile,
+        concurrency=concurrency,
+        requests=requests,
+        repeat=repeat,
+        lifetimes=lifetimes,
+        verify_mode=verify_mode,
+    )
+    # The batch summary: one flat row (same shape as the run-root summary.csv
+    # row) so both summary surfaces read identically.
+    _atomic_write_text(
+        trial_dir / "summary.json",
+        json.dumps(flat_trial_row(summary), indent=2, ensure_ascii=False) + "\n",
+    )
+    write_sandboxes_csv(trial_dir / "sandboxes.csv", _sandbox_rows(result.results, lifetimes))
+    return trial_dir / "summary.json"
+
+
+# ---------------------------------------------------------------- run-root artifacts
+_SUMMARY_COLUMNS = [
     "operation",
     "profile",
     "concurrency",
@@ -318,57 +290,29 @@ _TRIALS_CSV_COLUMNS = [
     "attempted",
     "succeeded",
     "failed",
-    "api_p50_sec",
-    "api_p99_sec",
-    "usable_p50_sec",
-    "usable_native_fraction",
-    "probe_count",
-    "dispose_error_count",
-    "sandbox_count",
     "throughput_ops_per_sec",
+    "sandbox_count",
+    "usable_native_fraction",
+    "usable_fallback_count",
+    "dispose_error_count",
+    "probe_count",
     "valid",
     "invalid_reason",
+    "trial_dir",
 ]
+_SUMMARY_COLUMNS += [f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS]
 
 
-def _trial_row(summary: dict) -> dict:
-    row = {key: summary.get(key) for key in _TRIALS_CSV_COLUMNS}
-    row["api_p50_sec"] = (summary.get("api_sec") or {}).get("p50")
-    row["api_p99_sec"] = (summary.get("api_sec") or {}).get("p99")
-    row["usable_p50_sec"] = (summary.get("usable_sec") or {}).get("p50")
-    return row
-
-
-def write_trials_csv(path: Path, summaries: list[dict]) -> None:
-    """One row per trial (per summary dict), the matrix-level view."""
-    rows = [_trial_row(summary) for summary in summaries]
+def write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
+    """The run-root overall summary: one flat row per trial (all calibers)."""
+    rows = []
+    for summary, trial_dir in zip(summaries, trial_dirs):
+        row = flat_trial_row(summary, trial_dir=trial_dir)
+        rows.append({key: row.get(key) for key in _SUMMARY_COLUMNS})
     with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_TRIALS_CSV_COLUMNS, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=_SUMMARY_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-
-
-_MULTI_IMAGE_COLUMNS = [
-    "image",
-    "replica",
-    "wave",
-    "batch_in_wave",
-    "cold_warm",
-    "api_sec",
-    "usable_sec",
-    "status",
-]
-
-
-def write_multi_image_csv(path: Path, rows: list[dict]) -> None:
-    """Cold/warm detail for multi_image: wave 0 = cold, wave >= 1 = warm."""
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_MULTI_IMAGE_COLUMNS, extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            out = dict(row)
-            out["cold_warm"] = "cold" if int(row.get("wave", 0)) == 0 else "warm"
-            writer.writerow(out)
 
 
 def write_capability_matrix(path: Path, matrix: dict) -> None:
