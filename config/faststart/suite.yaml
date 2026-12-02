@@ -103,85 +103,54 @@ verification:
   samples: 3              # sample 模式抽查条数
   strict: true            # 校验失败 → trial 无效
 
-# ══════════════════ 操作（8 个，按需启用）══════════════════
-# 每个操作一段，键一行一个（不要写成 {…} 内联）。--operations 过滤。
-# 操作体可选键（按操作限制，写错直接报错）：
-#   concurrency  并发数列表（每个值一个 trial）
-#   requests     请求数列表（与 concurrency 按 grid 配对）
-#   iterations   每请求重复次数；不给 requests 时请求数 = slots × iterations
-#   repeats      整个 trial 重复次数（结果并列输出，summary 取各次）
-#   slots        源沙箱数（有源操作，默认 = concurrency；pause/resume 的
-#                requests 必须 ≤ slots——一个源只服务一次）
-#   hold_sec     pause/resume 的挂起停留秒数
-#   recycle      是否逐请求回收（默认 false，批 teardown 统一回收）
-#   grid         concurrency × requests 的配对方式：product（默认，全叉积）
-#                或 zip（按位配对，见下方示例）
-#   restore_source  restore 用：shared（共享快照并发恢复）| independent
-#   verify       本操作的校验模式：none | sample | all（覆盖全局 verification）
-#   image_list_file / image_pattern / image_count / replicas  multi_image 专用
-# concurrency/requests 同时给列表时，由 grid 决定怎么配对（默认 product）：
-#   grid: product（默认）= 全叉积：concurrency × requests 每种组合各跑一个 trial
-#       例：concurrency [1, 10]，requests [5, 50] → (1,5) (1,50) (10,5) (10,50)，共 4 个
-#   grid: zip           = 按位配对：两个列表一一对应（等长，取较短者）
-#       例：concurrency [1, 10]，requests [5, 50] → (1,5) (10,50)，共 2 个
-#   不给 requests 时 grid 不生效：requests 由 slots × iterations（multi_image
-#   则是镜像数 × replicas）决定。
-# recycle 默认关：产物留到本批计时窗口结束后统一 teardown，避免回收负载
-# 干扰同批其他请求的测量（live 峰值 ≈ requests）。需要逐请求回收可显式写
-# recycle: true（仅 create/multi_image/snapshot/restore/clone 允许）。
-# 后端不支持的操作矩阵自动跳过（--strict 则报错）。
+# ══════════════════ 操作（8 个，全部启用）══════════════════
+# 每个操作一段，键一行一个（不要写成 {…} 内联）；每个键的作用见行尾注释。
+# 想只跑部分操作：注释掉对应块，或命令行 --operations create,restore 过滤。
+# 后端不支持的操作自动跳过（rollback 目前如此；--strict 则报错）；键写错直接报错。
 
 operations:
-  # ---- create：反复创建同一模板，测创建时延与吞吐 -----------------------
-  # 需要能力：EphemeralCapable（所有后端都支持）
-  # 字段：concurrency = 并发梯度列表；requests = 每个并发点发多少请求
-  create:
-    concurrency: [1, 2]
-    requests: [4]
+  create:                    # 反复创建同一模板，测创建时延与吞吐（需要 EphemeralCapable）
+    concurrency: [1, 2]      # 并发梯度：每个值一个 trial
+    requests: [4, 8]         # 请求数列表：与 concurrency 按 grid 配对
+    grid: zip                # zip=按位配对 → (1,4) (2,8)，共 2 个 trial；
+                             #   product=全叉积 → (1,4)(1,8)(2,4)(2,8)，共 4 个（默认）；
+                             #   不给 requests 时 grid 不生效（请求数 = slots × iterations）
+    recycle: false           # 逐请求回收；默认 false = 产物留到本批 teardown 统一回收
 
-  # ---- multi_image：多镜像冷/热启动，测镜像分发与缓存 --------------------
-  # 需要能力：EphemeralCapable + 镜像清单；总沙箱数 = 镜像数 × replicas
-  #   波 0 每镜像起 1 个（cold = 首次拉取），后续波补副本（warm = 走缓存）
-  #   波间串行，波内最多 concurrency 个在飞；所有沙箱活到 teardown
-  # 镜像来源：config/faststart/images.txt（一行一个模板名/镜像名，见该文件）
-  multi_image:
-    - image_list_file: images.txt
-      replicas: 2
-      concurrency: 2
+  multi_image:               # 多镜像冷/热启动，测镜像分发与缓存（EphemeralCapable + 镜像清单）
+    - image_list_file: images.txt   # 一行一个模板名/镜像名（config/faststart/images.txt）；
+                                    #   替代写法 image_pattern + image_count 批量生成
+      replicas: 2                   # 每镜像起 replicas 个；总沙箱数 = 镜像数 × replicas
+      concurrency: 2                # 波内最多 2 个在飞；波 0 冷、后续波热，全部活到 teardown
 
-  # ---- snapshot：给运行中的沙箱做检查点 ----------------------------------
-  # 需要能力：CheckpointCapable（aenv / aenv-go / sandboxsched / fake）
-  snapshot:
-    concurrency: [1]
-    iterations: 1
-    repeats: 1
+  snapshot:                  # 给运行中的沙箱打检查点（CheckpointCapable）
+    concurrency: [1]         # 并发梯度
+    iterations: 1            # 每请求重复次数；不给 requests 时请求数 = slots × iterations
+    repeats: 1               # 整个 trial 重复次数（结果并列输出）
+    verify: none             # none|sample|all：sample/all 开启 marker 校验（额外负载）
 
-  # ---- restore：从检查点新起沙箱 -----------------------------------------
-  # 需要能力：CheckpointCapable
-  # restore_source = shared（多请求共享同一快照并发恢复）| independent
-  restore:
+  restore:                   # 从检查点新起沙箱（CheckpointCapable）
     concurrency: [1]
     requests: [2]
-    restore_source: shared
+    restore_source: shared   # shared=多请求共享同一快照并发恢复；independent=各自快照
+    verify: none             # 校验 restore 出来的沙箱里 marker 是否带回
 
-  # ---- rollback：把运行中的沙箱原地回退到检查点 --------------------------
-  # 需要能力：RollbackCapable —— 目前没有后端声明，运行时自动跳过
-  rollback:
+  rollback:                  # 原地回退到检查点（RollbackCapable；当前无后端声明→自动跳过）
     concurrency: [1]
 
-  # ---- clone：fork 运行中的沙箱成新沙箱 ----------------------------------
-  # 需要能力：CloneCapable（aenv / aenv-go / fake 用 fork 实现）
-  clone:
+  clone:                     # fork 运行中的沙箱成新沙箱（CloneCapable）
     concurrency: [1]
     requests: [2]
+    verify: none
 
-  # ---- pause / resume：挂起与恢复，hold_sec 直接体现在沙箱存活时间里 ----
-  # 需要能力：LifecycleCapable（aenv / aenv-go / sandboxsched / cubesandbox）
-  pause:
+  pause:                     # 挂起沙箱（LifecycleCapable）
+    concurrency: [1]
+    slots: 1                 # 源沙箱数（默认=concurrency）；requests 必须 ≤ slots（一个源只服务一次）
+    hold_sec: 5              # 挂起停留秒数（会体现在 alive_sec 里）
+    verify: none             # 校验恢复后 marker 是否还在
+
+  resume:                    # 恢复挂起的沙箱（LifecycleCapable）
     concurrency: [1]
     slots: 1
     hold_sec: 5
-  resume:
-    concurrency: [1]
-    slots: 1
-    hold_sec: 5
+    verify: none
