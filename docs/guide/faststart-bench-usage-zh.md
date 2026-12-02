@@ -78,14 +78,14 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 | provider | 可测的操作 | 要准备什么 |
 |---|---|---|
 | fake | 全部 8 个 | 无（Tier 0） |
-| aenv（本机 :8000，已实测） | create、pause、resume | key 在 `~/.e2b/config.json`；模板用本部署快照 ID |
-| aenv-go（仅 gitcode 主线，**已实测**） | create、pause、resume（同 aenv） | 编译 Go worker：`bash go-client/build.sh`（需 go ≥1.22，本机已装 `/usr/local/go`） |
+| aenv（本机 :8000，已实测） | create、snapshot、restore、clone、pause、resume、multi_image | key 在 `~/.e2b/config.json`；模板用本部署快照 ID |
+| aenv-go（仅 gitcode 主线，**已实测**） | 同 aenv（经 Go worker） | 编译 Go worker：`bash go-client/build.sh`（需 go ≥1.22，本机已装 `/usr/local/go`） |
 | sandboxsched | create、snapshot、restore、pause、resume、multi_image | OpenSandbox 服务器地址（`domain:`）、`sandbox_group`、真实镜像引用；SDK `opensandbox==1.2.0` |
 | docker | create、multi_image | 本地有镜像（fetch-image 流水线）；SDK `docker` |
 | e2b（云） | create | 真实 access token |
 | cubesandbox | create、pause、resume | `pip install '.[cubesandbox]'` |
 
-注意：`rollback` 和 `clone` 目前**没有任何后端声明**——能力只在 SDK 调用名核实后才声明（未核实的声明会给出错误的时延标签），所以这两个操作现阶段会被矩阵跳过。
+注意：`rollback` 目前**没有任何后端声明**（aenv 的 restore 是从检查点新起沙箱；`clone` 已由 aenv/aenv-go 通过 fork 声明）——能力只在 SDK 调用名核实后才声明（未核实的声明会给出错误的时延标签），所以 rollback 现阶段会被矩阵跳过。
 
 ### 配置示例（每个操作一段，可直接抄进 suite）
 

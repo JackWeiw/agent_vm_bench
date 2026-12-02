@@ -78,14 +78,14 @@ Unsupported operations are **skipped automatically** (WARNING; `--strict` fails 
 | Provider | Operations | What to prepare |
 |---|---|---|
 | fake | all 8 | nothing (Tier 0) |
-| aenv (this host :8000, live-verified) | create, pause, resume | key in `~/.e2b/config.json`; template = this deployment's snapshot id |
-| aenv-go (gitcode mainline, **live-verified**) | create, pause, resume (same as aenv) | build the Go worker: `bash go-client/build.sh` (needs go ≥1.22, installed at /usr/local/go on this host) |
+| aenv (this host :8000, live-verified) | create, snapshot, restore, clone, pause, resume, multi_image | key in `~/.e2b/config.json`; template = this deployment's snapshot id |
+| aenv-go (gitcode mainline, **live-verified**) | same as aenv (through the Go worker) | build the Go worker: `bash go-client/build.sh` (needs go ≥1.22, installed at /usr/local/go on this host) |
 | sandboxsched | create, snapshot, restore, pause, resume, multi_image | a reachable OpenSandbox server (`domain:`), `sandbox_group`, real image refs; SDK `opensandbox==1.2.0` |
 | docker | create, multi_image | the image locally (fetch-image pipeline); SDK `docker` |
 | e2b (cloud) | create | a real access token |
 | cubesandbox | create, pause, resume | `pip install '.[cubesandbox]'` |
 
-Note: `rollback` and `clone` are **declared by no backend today** — a capability is only declared once its SDK call names are verified (an unverified claim would label latencies wrongly), so the matrix skips them for now.
+Note: `rollback` is **declared by no backend today** (aenv restores by booting a new sandbox from the checkpoint; `clone` is declared by aenv/aenv-go via fork) — a capability is only declared once its SDK call names are verified (an unverified claim would label latencies wrongly), so the matrix skips it for now.
 
 ### Configuration examples (copy into a suite)
 
