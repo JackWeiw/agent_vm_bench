@@ -205,8 +205,8 @@ sharding, result curves (`trial-summary.csv` / `ratio-summary.csv` /
 ## Legacy backends
 
 The pre-`src/` tools are frozen and share no code with the kernel. Use them
-only if you depend on their specific behaviour (batch scheduler, smap_tool /
-vm_monitor integration):
+only if you depend on their specific behaviour (batch scheduler, smap_tool
+integration; vm_monitor is now orchestrated by `bench_core`, not legacy-only):
 
 | Backend | Entry | Guide |
 |---------|-------|-------|
@@ -243,8 +243,10 @@ unset DOCUMENT_E2B_ACCESS_TOKEN DOCUMENT_E2B_API_KEY DOCUMENT_E2B_API_URL DOCUME
 
 ## vm_monitor package
 
-Unified monitoring framework for multiple VMM types (used by the legacy batch
-scheduler; not yet integrated into the bench-core kernel). Installed by
+Unified monitoring framework for multiple VMM types (still used by the legacy
+batch scheduler; `bench_core` orchestrates it automatically from
+`provider.vmm_type`, overridable via `--vm-monitor auto|true|false` /
+`--no-vm-monitor`). Installed by
 `pip install -e .` as the **`vm-monitor`** console script. Sampling reads
 `/proc` and `/sys`, so a real run needs a **Linux host** (Windows/macOS can
 import the package and run `--help`, but collectors return nothing).

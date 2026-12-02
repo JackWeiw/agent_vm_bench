@@ -4,8 +4,8 @@
 #
 # Usage: HARBOR_IP=X bash push_to_harbor.sh                              # ubuntu arm (default)
 #        ARCH=x86 HARBOR_IP=X bash push_to_harbor.sh                     # ubuntu x86_64
-#
-# (C ships ubuntu only — no openEuler variant.)
+#        OS=openeuler HARBOR_IP=X bash push_to_harbor.sh                # openEuler arm
+#        (no openEuler x86_64 Dockerfile in this directory; openEuler is arm-only)
 
 set -e
 
@@ -30,14 +30,31 @@ case "${ARCH}" in
         exit 1 ;;
 esac
 
-OS_TAG="24.04"
-IMAGE_NAME="ubuntu-coding-c-bench"
-DOCKERFILE="Dockerfile${DOCKERFILE_ARCH}"
+OS="${OS:-ubuntu}"
+case "${OS}" in
+    ubuntu)
+        OS_TAG="24.04"
+        LOCAL_IMAGE_NAME="ubuntu-openclaw-coding-c"
+        IMAGE_NAME="ubuntu-coding-c-bench"
+        DOCKERFILE_STEM="Dockerfile" ;;
+    openeuler)
+        OS_TAG="24.03-lts-sp3"
+        LOCAL_IMAGE_NAME="openeuler-coding-c-bench"
+        IMAGE_NAME="openeuler-coding-c-bench"
+        DOCKERFILE_STEM="Dockerfile.openeuler" ;;
+    *)
+        echo "ERROR: OS must be 'ubuntu' or 'openeuler', got: ${OS}" >&2
+        exit 1 ;;
+esac
+
+# Dockerfile = OS stem + arch suffix (Dockerfile / Dockerfile.x86 /
+#              Dockerfile.openeuler / Dockerfile.openeuler.x86)
+DOCKERFILE="${DOCKERFILE_STEM}${DOCKERFILE_ARCH}"
 
 # Local base image: the tag the Dockerfile build / offline `docker load`
 # produces, i.e. the same one config/common/coding-c.yaml points at.
 # Override with BASE_IMAGE=... if you tagged it differently.
-BASE_IMAGE="${BASE_IMAGE:-ubuntu-openclaw-coding-c:${OS_TAG}-${TAG_SUFFIX}}"
+BASE_IMAGE="${BASE_IMAGE:-${LOCAL_IMAGE_NAME}:${OS_TAG}-${TAG_SUFFIX}}"
 # Harbor-side name keeps the go/ts/python/java convention (<lang>-bench:custom);
 # the arch suffix stays local because the Harbor tag is overwritten per build.
 CUSTOM_IMAGE="${IMAGE_NAME}:custom"
@@ -81,13 +98,26 @@ install_components() {
     log_info "Installing E2B-required system packages (systemd, openssh-server, websocat, etc.)..."
     log_info "Using proxy: ${PROXY}"
 
-    docker exec temp-coding-c-image bash -c \
-        "export http_proxy=${PROXY}; \
-         export https_proxy=\$http_proxy; \
-         apt-get update && \
-         apt-get install -y wget systemd systemd-sysv openssh-server sudo chrony socat curl iputils-ping dnsutils iproute2 netcat-openbsd tcpdump passwd && \
-         apt-get clean && \
-         rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*"
+    case "${OS}" in
+        ubuntu)
+            docker exec temp-coding-c-image bash -c \
+                "export http_proxy=${PROXY}; \
+                 export https_proxy=\$http_proxy; \
+                 apt-get update && \
+                 apt-get install -y wget systemd systemd-sysv openssh-server sudo chrony socat curl iputils-ping dnsutils iproute2 netcat-openbsd tcpdump passwd && \
+                 apt-get clean && \
+                 rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*" ;;
+        openeuler)
+            # openEuler package names: iputils (not iputils-ping),
+            # bind-utils (not dnsutils), nmap-ncat (not netcat-openbsd),
+            # iproute (not iproute2).
+            docker exec temp-coding-c-image bash -c \
+                "export http_proxy=${PROXY}; \
+                 export https_proxy=\$http_proxy; \
+                 dnf install -y wget systemd systemd-sysv openssh-server sudo chrony socat curl iputils bind-utils iproute nmap-ncat tcpdump passwd && \
+                 dnf clean all && \
+                 rm -rf /var/cache/dnf /var/tmp/* /tmp/*" ;;
+    esac
 
     if [ $? -eq 0 ]; then
         log_info "System packages installed successfully"
