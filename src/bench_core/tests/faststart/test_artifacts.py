@@ -47,6 +47,8 @@ def test_write_trial_artifacts_writes_the_batch_trio(tmp_path):
     assert summary["op_sec_p99"] == pytest.approx(0.5)
     assert summary["usable_sec_p50"] == pytest.approx(0.6)
     assert summary["valid"] is True
+    # total_sec = the timed window only (phase=1.0; setup/teardown excluded).
+    assert summary["total_sec"] == pytest.approx(1.0)
 
 
 def test_sandbox_rows_join_the_creating_call():

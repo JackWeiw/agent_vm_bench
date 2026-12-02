@@ -38,12 +38,12 @@ pause      1            0.068       0.068       0.068       —           5.1   
 resume     1            0.211       0.211       0.211       0.226       5.4
 
 report.txt (percentile block per trial: op=the operation's own call time, usable=creation->usable, alive=total lifetime)
-create  c=1  ok=4/4 tps=6.827 valid=True
+create  c=1  succeeded=4/4 tps=6.827 valid=True
     op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
-    trial: setup=0.0s phase=0.8s teardown=0.1s
+    trial: prep=0.0s test=0.8s teardown=0.1s  (test = start-to-end of the timed window; prep + cleanup excluded)
 ```
 
 ---
@@ -215,6 +215,7 @@ Which table for which question:
 - "**What is the p99**" -> `summary.csv`: `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
 - "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`. Each row records its boot source: `template` for the template-based operations, `image` for multi_image (the other stays null).
+- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_sec` = the timed window (`phase_wall_sec`). Preparation (`setup_sec`, e.g. source sandboxes/snapshots) runs before the start and `teardown_sec` (cleanup/reaping) after the end -- both are recorded separately and never inside `total_sec`, same as per-call disposal is kept out of `op_sec`.
 
 ### The sandbox ledger (per-sandbox execution times)
 

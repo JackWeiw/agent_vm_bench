@@ -68,6 +68,10 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
         # Whole-trial wall clocks (unrelated to the per-op percentiles below).
         "setup_sec": summary.get("setup_sec"),
         "phase_wall_sec": summary.get("phase_wall_sec"),
+        # Start-to-end of the TEST PHASE only (the timed window). Preparation
+        # (setup) runs before it and cleanup (teardown) after it -- both are
+        # excluded here, exactly like per-call disposal is excluded from op_sec.
+        "total_sec": summary.get("total_sec"),
         "teardown_sec": summary.get("teardown_sec"),
         "probe_count": summary.get("probe_count"),
         "probe_sec_sum": summary.get("probe_sec_sum"),
@@ -172,6 +176,9 @@ def aggregate_trials(
         "setup_sec": round(trials[0].setup_sec, 3) if trials else 0.0,
         "teardown_sec": round(trials[0].teardown_sec, 3) if trials else 0.0,
         "phase_wall_sec": round(trials[0].phase_wall_sec, 3) if trials else 0.0,
+        # Start-to-end of the TEST PHASE only; preparation and cleanup are
+        # separate phases and stay out of this number.
+        "total_sec": round(trials[0].phase_wall_sec, 3) if trials else 0.0,
         "valid": trials[0].valid if trials else False,
         "invalid_reason": trials[0].invalid_reason if trials else None,
     }
@@ -300,6 +307,10 @@ _SUMMARY_COLUMNS = [
     "succeeded",
     "failed",
     "throughput_ops_per_sec",
+    "total_sec",
+    "setup_sec",
+    "phase_wall_sec",
+    "teardown_sec",
     "sandbox_count",
     "usable_native_fraction",
     "usable_fallback_count",
@@ -337,7 +348,7 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
     for summary in summaries:
         lines.append(
             f"{summary['operation']:12} c={summary['concurrency']!s:<4} "
-            f"ok={summary['succeeded']}/{summary['attempted']} "
+            f"succeeded={summary['succeeded']}/{summary['attempted']} "
             f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
         )
         # Every operation's own timing set: min / p50 / p95 / p99 / max for
@@ -364,10 +375,13 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
                     f"max={_fmt_sec(pct.get('max'))}"
                 )
         if flat.get("phase_wall_sec") is not None:
+            phase = flat.get("phase_wall_sec") or 0.0
+            total = flat.get("total_sec")
+            total = phase if total is None else total
             stats.append(
-                f"trial: setup={_fmt_sec(flat.get('setup_sec'))}s "
-                f"phase={_fmt_sec(flat.get('phase_wall_sec'))}s "
-                f"teardown={_fmt_sec(flat.get('teardown_sec'))}s"
+                f"trial: prep={_fmt_sec(flat.get('setup_sec'))}s "
+                f"test={_fmt_sec(total)}s teardown={_fmt_sec(flat.get('teardown_sec'))}s"
+                "  (test = start-to-end of the timed window; prep + cleanup excluded)"
             )
         for stat_line in stats:
             lines.append(f"    {stat_line}")

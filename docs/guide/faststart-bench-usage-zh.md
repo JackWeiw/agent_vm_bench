@@ -38,12 +38,12 @@ pause      1            0.068       0.068       0.068       —           5.1   
 resume     1            0.211       0.211       0.211       0.226       5.4
 
 report.txt（每个 trial 附分位行：op=操作本身的耗时、usable=创建到可用、alive=沙箱总存活）
-create  c=1  ok=4/4 tps=6.827 valid=True
+create  c=1  succeeded=4/4 tps=6.827 valid=True
     op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
-    trial: setup=0.0s phase=0.8s teardown=0.1s
+    trial: prep=0.0s test=0.8s teardown=0.1s  （test = 计时窗口从开始到结束；准备与回收均不计入）
 ```
 
 ---
@@ -215,6 +215,7 @@ results/<run>/                          ← run 根（整体）
 - "**p99 是多少**" → `summary.csv` 的 `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` 列。
 - "**某个沙箱发生了什么**" → `sandboxes.csv`（run 根或批次均可）：`create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`（ok/error/open）。
 - "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。每行都记录启动来源：模板类操作的 `template`，multi_image 的 `image`（另一列留空）。
+- "**一个 trial 的测试阶段从开始到结束**" → `summary.csv` 的 `total_sec` = 计时窗口（`phase_wall_sec`）。准备阶段（`setup_sec`，如源沙箱/快照的创建）在开始之前、`teardown_sec`（回收/清理）在结束之后，二者都单独记录、不计入 `total_sec`——与逐调用回收不计入 `op_sec` 是同一原则。
 - "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
 - **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
 
