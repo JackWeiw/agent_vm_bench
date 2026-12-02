@@ -1,0 +1,44 @@
+# faststart-bench suite EXAMPLE -- copy me, fill the placeholders, run.
+#
+#   PYTHONPATH=src python3 -m bench_core.faststart.cli \
+#     --suite config/faststart/suite.example.yaml --output-root results/fs-demo
+#
+# This file is minimal on purpose (~10 config lines). Every supported key
+# (all providers, all operations, all knobs) is documented with examples in
+# suite.reference.yaml -- same directory. The API key is NOT in this file:
+# it comes from ~/.e2b/config.json ({"teamApiKey": "e2b_..."}).
+#
+# Switching backends = change `provider:` + fill that provider's block
+# (every provider block is included below, inactive ones harmless).
+
+provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b
+isolation: auto           # auto = fake/docker in-process, others per-trial subprocess
+
+aenv:                     # ── fill me: your AENV server ──
+  template: "{{AENV_TEMPLATE}}"              # this deployment's template (a snapshot id)
+  env:
+    E2B_API_URL: "http://{{AENV_HOST}}:8000"      # control plane
+    E2B_SANDBOX_URL: "http://{{AENV_HOST}}:8000"  # data plane (envd proxy) -- must be reachable
+  # E2B_API_KEY: "your_e2b_api_key_here"         # optional: falls back to ~/.e2b/config.json
+
+aenv_go: {}               # gitcode mainline: {} inherits the aenv block (build go-client first)
+sandboxsched:
+  domain: "{{OPEN_SANDBOX_HOST}}:8080"           # your OpenSandbox server
+  sandbox_group: "sg-faststart"                  # REQUIRED by the server
+  template: "python:3.11"
+docker:
+  image: "your-bench-image:tag"                  # must exist locally
+e2b:
+  template: "your_e2b_template_here"
+  env:
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+
+profiles: {}              # OPTIONAL: omit entirely -> one default profile derived
+                          # from the selected provider's template/image (single-template
+                          # suites need nothing here). Multi-template: see
+                          # suite.reference.yaml (profiles_from).
+
+operations:               # what to measure (all 8 operations + examples: suite.reference.yaml)
+  create: {concurrency: [1, 2], requests: [4]}
+  pause: {concurrency: [1], hold_sec: 5}
+  resume: {concurrency: [1], hold_sec: 5}
