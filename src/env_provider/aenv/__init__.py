@@ -150,6 +150,16 @@ class AenvProvider(E2BProvider):
     name = "aenv"
     default_replay_mode = "lifecycle"
 
+    # --- faststart capability semantics (verified live against AENV :8000) ---
+    # template IS the create/restore identifier (snapshot id or template name).
+    supported_profile_fields = frozenset({"template"})
+    resources_supported = False
+    snapshot_kind = "memory"
+    restore_kind = "memory"
+    clone_kind = "fork"
+    pause_kind = "vm_suspend"
+    concurrent_restore_same_snapshot = True
+
     # ---------------------------------------------------------- CCL affinity
     # AENV keeps a warm firecracker pool: each firecracker exists before create()
     # with only a random --api-sock path (no sandbox_id in cmdline). bind_ccl
@@ -427,6 +437,118 @@ class AenvProvider(E2BProvider):
         if state is None:
             raise RuntimeError(f"No AENV handle for sandbox index {inst.index}")
         state.sandbox_obj = Sandbox.connect(inst.id)
+
+    # -------------------------------------------------- checkpoint (CheckpointCapable)
+    def snapshot(self, inst: SandboxInstance) -> str:
+        """Create a persistent checkpoint; returns the snapshot_id.
+
+        Unlike ``pause`` (beta_pause, an ephemeral in-place suspend), a
+        snapshot survives the original sandbox being killed and can be
+        restored into a NEW sandbox via ``create_from_snapshot``.
+        """
+        state = self.manager.sandbox_states.get(inst.index)
+        if state is None or state.sandbox_obj is None:
+            raise RuntimeError(f"No AENV handle for sandbox index {inst.index}")
+        info = state.sandbox_obj.create_snapshot()
+        return str(getattr(info, "snapshot_id", getattr(info, "id", "")) or "")
+
+    def create_from_snapshot(
+        self,
+        snapshot_ref: str,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Restore a persistent checkpoint into a NEW sandbox.
+
+        The AENV server accepts the snapshot_id as the create template, so
+        ``Sandbox.create(template=snapshot_id)`` boots a fresh sandbox with
+        the checkpoint's full state. The original snapshot is untouched
+        (restore is non-destructive).
+        """
+        from env_provider._base import BackendSandboxStatus
+
+        resolved = (profile.template or profile.image) if profile is not None else snapshot_ref
+        mgr = self.manager
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        t0 = time.time()
+        try:
+            sbx = Sandbox.create(
+                resolved,
+                metadata=metadata,
+            )
+            state.sandbox_obj = sbx
+            state.creation_metrics.create_ready_time = time.time()
+            state.creation_metrics.create_elapsed = time.time() - t0
+            state.creation_metrics.status = BackendSandboxStatus.CREATED
+        except Exception as e:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = str(e)[:200]
+            state.is_alive = False
+            raise RuntimeError(f"create_from_snapshot({index}) failed: {e}") from None
+
+        mgr._slot_templates[index] = resolved
+        if probe_ready:
+            ready = mgr._ready_checker().check(sbx, self._kernel_config.workflow_type, f"Restore{index}")
+            mgr._apply_ready(state, ready, create_elapsed=state.creation_metrics.create_elapsed)
+        return self._to_instance(state)
+
+    def delete_snapshot(self, snapshot_ref: str) -> None:
+        """Delete a persistent checkpoint (control-plane call; no sandbox handle)."""
+        Sandbox.delete_snapshot(snapshot_ref)
+
+    # ------------------------------------------------------- clone (CloneCapable)
+    def clone(
+        self,
+        inst: SandboxInstance,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Fork a running sandbox (E2B SDK fork = brief pause, full memory-state
+        copy, resume source). Returns a NEW sandbox with the same memory state.
+
+        The source keeps running (its ID and endpoint stay unchanged).
+        """
+        from env_provider._base import BackendSandboxStatus
+
+        mgr = self.manager
+        src_state = mgr.sandbox_states.get(inst.index)
+        if src_state is None or mgr._handle_of(src_state) is None:
+            raise RuntimeError(f"No AENV handle for source sandbox index {inst.index}")
+        src_handle = mgr._handle_of(src_state)
+
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        t0 = time.time()
+        try:
+            forks = src_handle.fork(count=1)
+            forked = next((f for f in forks if not isinstance(f, Exception)), None)
+            if forked is None:
+                errs = [f"{type(f).__name__}: {f}" for f in forks if isinstance(f, Exception)]
+                raise RuntimeError(f"fork returned no sandbox: {errs}")
+            state.sandbox_obj = forked
+            state.creation_metrics.create_ready_time = time.time()
+            state.creation_metrics.create_elapsed = time.time() - t0
+            state.creation_metrics.status = BackendSandboxStatus.CREATED
+        except Exception as e:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = str(e)[:200]
+            state.is_alive = False
+            raise RuntimeError(f"clone({index}) failed: {e}") from None
+
+        mgr._slot_templates[index] = mgr._slot_templates.get(inst.index)
+        if probe_ready:
+            ready = mgr._ready_checker().check(
+                state.sandbox_obj, self._kernel_config.workflow_type, f"Clone{index}"
+            )
+            mgr._apply_ready(state, ready, create_elapsed=state.creation_metrics.create_elapsed)
+        return self._to_instance(state)
 
     def snapshot_sizes(self, inst: SandboxInstance) -> dict | None:
         """Stat the sandbox's persisted-snapshot tree (inode-deduped).
