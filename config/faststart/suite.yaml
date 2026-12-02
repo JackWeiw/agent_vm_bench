@@ -83,8 +83,14 @@ verification:
   strict: true            # 校验失败 → trial 无效
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
-# 每个操作一段，键一行一个（不要写成 {…} 内联）。concurrency/requests 支持
-# 列表 → plan 按叉积展开（grid: product）或 zip 按位配对；--operations 过滤。
+# 每个操作一段，键一行一个（不要写成 {…} 内联）。--operations 过滤。
+# concurrency/requests 同时给列表时，由 grid 决定怎么配对（默认 product）：
+#   grid: product（默认）= 全叉积：concurrency × requests 每种组合各跑一个 trial
+#       例：concurrency [1, 10]，requests [5, 50] → (1,5) (1,50) (10,5) (10,50)，共 4 个
+#   grid: zip           = 按位配对：两个列表一一对应（等长，取较短者）
+#       例：concurrency [1, 10]，requests [5, 50] → (1,5) (10,50)，共 2 个
+#   不给 requests 时 grid 不生效：requests 由 slots × iterations（multi_image
+#   则是镜像数 × replicas）决定。
 # recycle 默认关：产物留到本批计时窗口结束后统一 teardown，避免回收负载
 # 干扰同批其他请求的测量（live 峰值 ≈ requests）。需要逐请求回收可显式写
 # recycle: true（仅 create/multi_image/snapshot/restore/clone 允许）。
