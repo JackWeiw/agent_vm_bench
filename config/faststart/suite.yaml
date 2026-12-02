@@ -16,7 +16,9 @@ cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前�
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
 aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
-  template: "openclaw-coding-python-v1"  # 换成你部署的模板名或快照 ID
+  template: "swerebench-arm64-aftership-clickhouse-sql-parser"
+                          # 模板名字：服务端 GET /templates 的 names 字段；
+                          # 本机部署注册的就是这个名字（创建/快照/恢复均实测）
   create_timeout: 86400   # 服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"
   env:

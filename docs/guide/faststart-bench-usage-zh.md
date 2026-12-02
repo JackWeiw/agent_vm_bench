@@ -78,7 +78,7 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 | provider | 可测的操作 | 要准备什么 |
 |---|---|---|
 | fake | 全部 8 个 | 无（Tier 0） |
-| aenv（本机 :8000，已实测） | create、snapshot、restore、clone、pause、resume、multi_image | key 在 `~/.e2b/config.json`；模板用本部署快照 ID |
+| aenv（本机 :8000，已实测） | create、snapshot、restore、clone、pause、resume、multi_image | key 在 `~/.e2b/config.json`；模板用服务端注册的模板名字（`GET /templates` 的 `names`；本机为 `swerebench-arm64-aftership-clickhouse-sql-parser`） |
 | aenv-go（仅 gitcode 主线，**已实测**） | 同 aenv（经 Go worker） | 编译 Go worker：`bash go-client/build.sh`（需 go ≥1.22，本机已装 `/usr/local/go`） |
 | sandboxsched | create、snapshot、restore、pause、resume、multi_image | OpenSandbox 服务器地址（`domain:`）、`sandbox_group`、真实镜像引用；SDK `opensandbox==1.2.0` |
 | docker | create、multi_image | 本地有镜像（fetch-image 流水线）；SDK `docker` |
@@ -131,7 +131,7 @@ operations:
 ```yaml
 # provider 连接块直接写在 suite 里（推荐，一个文件自包含）：
 aenv:
-  template: "01a21250-…"                   # 本部署的模板（快照 ID，见第 7 节）
+  template: "swerebench-arm64-aftership-clickhouse-sql-parser"   # 模板名字（GET /templates 的 names，见第 7 节）
   env:
     E2B_API_URL: "http://localhost:8000"      # 控制面
     E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 数据面（envd 代理）
@@ -223,8 +223,9 @@ results/<run>/                          ← run 根（整体）
 
 ```yaml
 aenv:
-  template: "01a21250-…"                    # 必填：本部署的模板（快照 ID——本实例未注册模板名，
-                                            #   openclaw-coding-python-v1 属于另一套部署）
+  template: "swerebench-arm64-aftership-clickhouse-sql-parser"
+                                            # 必填：服务端注册的模板名字（GET /templates 的 names；
+                                            #   本机部署即此名）
   create_timeout: 86400                     # 可选：服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"  # 可选：detect 模式落盘文件
   env:
