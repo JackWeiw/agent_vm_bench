@@ -20,7 +20,6 @@ from pathlib import Path
 # "coding" -- see bench_core/faststart/workflow.py.
 import bench_core.faststart.workflow  # noqa: F401
 from bench_core.faststart import child, runner
-from bench_core.faststart.artifacts import write_capability_matrix
 from bench_core.faststart.config import expand_plan, load_suite, validate_suite
 from bench_core.faststart.model import OPERATIONS
 from bench_core.faststart.preflight import (
@@ -64,6 +63,27 @@ def _csv_list(value: str | None) -> list[str] | None:
 def _int_list(value: str | None) -> list[int] | None:
     vals = _csv_list(value)
     return [int(v) for v in vals] if vals else None
+
+
+def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
+    """The dry-run/estimate report: plan table + estimate + capability matrix."""
+    lines = ["=" * 70, "faststart-bench plan (dry-run)", "=" * 70]
+    lines.append(f"provider: {suite.provider}   trials: {len(plan)}   estimate: {estimate}")
+    lines.append("")
+    lines.append(
+        f"{'operation':12} {'profile':8} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}"
+    )
+    from bench_core.faststart.config import op_body
+
+    for trial in plan:
+        body = op_body(suite, trial)
+        lines.append(
+            f"{trial.operation:12} {trial.profile:8} {trial.concurrency!s:6} {trial.slots!s:6} "
+            f"{trial.requests!s:9} {int(body.get('iterations', 1))!s:11} {trial.repeat!s:7}"
+        )
+    lines.append("")
+    lines.append(f"capability matrix: {json.dumps(matrix, ensure_ascii=False)}")
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -124,10 +144,15 @@ def main(argv: list[str] | None = None) -> int:
     _preflight_semantics(suite, plan, provider_cls)
     # plan.json reflects what will actually run (post-filter).
     _atomic_write_text(out / "plan.json", json.dumps([t.__dict__ for t in plan], indent=2, default=str) + "\n")
-    write_capability_matrix(out / "capability-matrix.json", matrix)
     if args.estimate or args.dry_run:
         runner._print_plan_table(suite, plan)
         logger.info("estimate: %s", estimate)
+        # Human report for the plan-only modes (the matrix lives in report.txt
+        # for every run -- no separate capability-matrix.json).
+        _atomic_write_text(
+            out / "report.txt",
+            _plan_report(suite, plan, matrix, estimate),
+        )
         return 0
     if args.no_vm_monitor:
         logger.info("--no-vm-monitor accepted; host monitoring is a P5 bracket and not wired yet")

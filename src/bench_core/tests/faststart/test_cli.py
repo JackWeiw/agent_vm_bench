@@ -29,8 +29,9 @@ def test_dry_run_writes_plan_without_provider_calls(tmp_path):
     assert (out / "plan.json").exists()
     plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert len(plan) == 2  # 2 concurrency points x 1 requests x 1 profile
-    assert (out / "capability-matrix.json").exists()
-    matrix = json.loads((out / "capability-matrix.json").read_text(encoding="utf-8"))
+    assert (out / "report.txt").exists()
+    report = (out / "report.txt").read_text(encoding="utf-8")
+    matrix = json.loads(report.split("capability matrix: ", 1)[1])
     assert matrix["create"]["supported"] is True
     assert "EphemeralCapable" in matrix["create"]["required_capabilities"]
 
@@ -130,12 +131,12 @@ def test_full_fake_run_writes_all_artifacts(tmp_path):
     out = tmp_path / "out-full"
     rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
     assert rc == 0
-    for name in ("summary.csv", "sandboxes.csv", "capability-matrix.json", "report.txt", "plan.json"):
+    for name in ("summary.csv", "sandboxes.csv", "report.txt", "plan.json"):
         assert (out / name).exists(), name
     ops = list((out / "create").rglob("ops.jsonl"))
     assert len(ops) == 1
     header = (out / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert "valid" in header and "create_sec_p99" in header
+    assert "valid" in header and "op_sec_p99" in header
 
 
 def test_help_mentions_faststart_knobs():
@@ -173,7 +174,7 @@ def test_build_provider_exports_provider_env(tmp_path, monkeypatch):
 
     base = tmp_path / "base.yaml"
     base.write_text(
-        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://marker-host:1234\"\n",
+        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://marker-host:1234"\n',
         encoding="utf-8",
     )
     suite = SuiteConfig(provider="aenv", base_config=str(base))
@@ -193,7 +194,7 @@ def test_suite_inline_provider_block_reaches_the_provider(tmp_path, monkeypatch)
 
     suite_yaml = tmp_path / "suite.yaml"
     suite_yaml.write_text(
-        "provider: aenv\naenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://inline-host:1234\"\n",
+        'provider: aenv\naenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://inline-host:1234"\n',
         encoding="utf-8",
     )
     suite = load_suite(suite_yaml)
@@ -211,7 +212,7 @@ def test_base_config_resolves_relative_to_suite(tmp_path, monkeypatch):
     from bench_core.faststart.config import SuiteConfig
 
     (tmp_path / "base.yaml").write_text(
-        "aenv:\n  template: t1\n  env:\n    E2B_API_URL: \"http://rel-host:1234\"\n",
+        'aenv:\n  template: t1\n  env:\n    E2B_API_URL: "http://rel-host:1234"\n',
         encoding="utf-8",
     )
     suite = SuiteConfig(provider="aenv", base_config="base.yaml", path=tmp_path / "suite.yaml")
@@ -247,7 +248,7 @@ def test_profiles_optional_derives_default(tmp_path, monkeypatch):
 
     suite_yaml = tmp_path / "suite.yaml"
     suite_yaml.write_text(
-        "provider: aenv\naenv:\n  template: derived-tpl\n  env:\n    E2B_API_URL: \"http://derived:1234\"\n"
+        'provider: aenv\naenv:\n  template: derived-tpl\n  env:\n    E2B_API_URL: "http://derived:1234"\n'
         "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )
@@ -265,12 +266,12 @@ def test_profiles_from_pattern_expands(tmp_path):
 
     suite_yaml = tmp_path / "suite.yaml"
     suite_yaml.write_text(
-        'provider: fake\n'
-        'profiles_from:\n'
+        "provider: fake\n"
+        "profiles_from:\n"
         '  pattern: "registry.local/img-{i:03d}:latest"\n'
-        '  count: 3\n'
-        '  label_prefix: img\n'
-        'operations:\n  create: {concurrency: [1], requests: [3]}\n',
+        "  count: 3\n"
+        "  label_prefix: img\n"
+        "operations:\n  create: {concurrency: [1], requests: [3]}\n",
         encoding="utf-8",
     )
     suite = load_suite(suite_yaml)
@@ -289,7 +290,7 @@ def test_profiles_from_sets_only_the_provider_field(tmp_path):
     a.write_text(
         "provider: aenv\n"
         "aenv: {template: t0}\n"
-        "profiles_from: {pattern: \"tpl-{i}\", count: 2}\n"
+        'profiles_from: {pattern: "tpl-{i}", count: 2}\n'
         "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )
@@ -301,7 +302,7 @@ def test_profiles_from_sets_only_the_provider_field(tmp_path):
     b = tmp_path / "b.yaml"
     b.write_text(
         "provider: sandboxsched\n"
-        "profiles_from: {pattern: \"img-{i}\", count: 2, field: image}\n"
+        'profiles_from: {pattern: "img-{i}", count: 2, field: image}\n'
         "operations:\n  create: {concurrency: [1], requests: [1]}\n",
         encoding="utf-8",
     )

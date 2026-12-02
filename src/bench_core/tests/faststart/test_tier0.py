@@ -8,7 +8,7 @@ def test_fake_smoke_runs_all_operations(tmp_path):
     rc = main(["--suite", "config/faststart/smoke.yaml", "--provider", "fake", "--output-root", str(tmp_path)])
     assert rc == 0
     # The run-root overall summary + every-sandbox table + the two metadata files.
-    for name in ("summary.csv", "sandboxes.csv", "capability-matrix.json", "report.txt", "plan.json"):
+    for name in ("summary.csv", "sandboxes.csv", "report.txt", "plan.json"):
         assert (tmp_path / name).exists(), name
     plan = (tmp_path / "plan.json").read_text(encoding="utf-8")
     for operation in ("create", "multi_image", "snapshot", "restore", "rollback", "clone", "pause", "resume"):
@@ -53,6 +53,6 @@ def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
         assert column in sandboxes[0]
     # The overall summary.csv: every caliber's stats as columns.
     stats_header = (tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("create_sec_min", "create_sec_p50", "create_sec_p95", "create_sec_p99", "alive_sec_p99"):
+    for column in ("op_sec_min", "op_sec_p50", "op_sec_p95", "op_sec_p99", "alive_sec_p99"):
         assert column in stats_header
     assert len((tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials

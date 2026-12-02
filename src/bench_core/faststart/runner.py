@@ -18,7 +18,6 @@ from pathlib import Path
 
 from bench_core.faststart.artifacts import (
     flat_trial_row,
-    write_capability_matrix,
     write_report,
     write_sandboxes_csv,
     write_trial_artifacts,
@@ -64,16 +63,7 @@ def _estimate(suite, plan: list[Trial]) -> dict:
 
 def _print_plan_table(suite, plan: list[Trial]) -> None:
     """Human-readable plan table for --dry-run / --estimate (one row per trial)."""
-    logger.info(
-        "%-12s %-8s %-6s %-6s %-9s %-11s %-7s",
-        "operation",
-        "profile",
-        "conc",
-        "slots",
-        "requests",
-        "iterations",
-        "repeat",
-    )
+    logger.info("%-12s %-8s %-6s %-6s %-9s %-11s %-7s", "operation", "profile", "conc", "slots", "requests", "iterations", "repeat")
     for trial in plan:
         body = op_body(suite, trial)
         logger.info(
@@ -177,9 +167,16 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
         batch_sandboxes = trial_dir / "sandboxes.csv"
         if batch_sandboxes.exists():
             # The whole-run sandbox table concatenates every batch's own
-            # sandboxes.csv (already joined per batch by the trial writer).
+            # sandboxes.csv (already joined per batch by the trial writer),
+            # tagging each row with its trial context so the global table can
+            # be filtered by operation/profile/concurrency.
             with open(batch_sandboxes, encoding="utf-8", newline="") as handle:
-                sandbox_rows.extend(csv.DictReader(handle))
+                for row in csv.DictReader(handle):
+                    row["operation"] = trial.operation
+                    row["profile"] = trial.profile
+                    row["concurrency"] = trial.concurrency
+                    row["repeat"] = trial.repeat
+                    sandbox_rows.append(row)
     # The run-root overall summary: one flat row per trial with every caliber.
     write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
     _write_summary_csv(out / "summary.csv", summaries, trial_dirs)
@@ -240,7 +237,10 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
 def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, trial_id: str) -> dict:
     trial_dir.mkdir(parents=True, exist_ok=True)
     payload = _trial_payload(suite, trial, run_id, trial_id)
-    trial_file = trial_dir / "trial.json"
+    # IPC only: the resolved trial is handed to the child through a temp file
+    # that is removed once the child exits (the run-root plan.json already
+    # records every trial's resolved fields).
+    trial_file = trial_dir / ".trial.json"
     _atomic_write_text(trial_file, json.dumps(payload, indent=2) + "\n")
     cmd = [sys.executable, "-m", "bench_core.faststart.cli", "--run-trial", str(trial_file)]
     # PYTHONPATH guards against a site-installed bench_core shadowing this
@@ -248,13 +248,16 @@ def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tri
     env = dict(os.environ)
     src_root = str(Path(__file__).resolve().parents[2])
     env["PYTHONPATH"] = src_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    rc = run_child(
-        cmd,
-        trial_dir / "driver.log",
-        trial.timeouts.trial_sec + trial.timeouts.child_startup_sec,
-        trial.timeouts.interrupt_grace_sec,
-        env=env,
-    )
+    try:
+        rc = run_child(
+            cmd,
+            trial_dir / "driver.log",
+            trial.timeouts.trial_sec + trial.timeouts.child_startup_sec,
+            trial.timeouts.interrupt_grace_sec,
+            env=env,
+        )
+    finally:
+        trial_file.unlink(missing_ok=True)
     summary_path = trial_dir / "summary.json"
     if summary_path.exists():
         summary = json.loads(summary_path.read_text(encoding="utf-8"))

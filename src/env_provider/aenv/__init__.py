@@ -467,10 +467,15 @@ class AenvProvider(E2BProvider):
         ``Sandbox.create(template=snapshot_id)`` boots a fresh sandbox with
         the checkpoint's full state. The original snapshot is untouched
         (restore is non-destructive).
+
+        The checkpoint is the boot source: ``snapshot_ref`` WINS over
+        ``profile.template`` (the profile describes the original boot shape,
+        not the restore source -- using it here would silently boot a fresh
+        base sandbox instead of the checkpoint).
         """
         from env_provider._base import BackendSandboxStatus
 
-        resolved = (profile.template or profile.image) if profile is not None else snapshot_ref
+        resolved = snapshot_ref
         mgr = self.manager
         state = mgr._new_state(index)
         mgr._states[index] = state

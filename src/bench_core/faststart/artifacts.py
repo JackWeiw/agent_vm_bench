@@ -21,20 +21,23 @@ from bench_core.utils import _atomic_write_text, calc_percentiles
 
 # Percentile keys every caliber carries (calc_percentiles order).
 _STAT_KEYS = ("min", "p50", "p90", "p95", "p99", "avg", "max")
-# (column prefix, summary dict key) for the three timing calibers.
+# (column prefix, summary dict key) for the timing calibers. ``op_sec`` is the
+# OPERATION's own API call time -- for a create trial it is the creation call,
+# for a snapshot trial the snapshot call, and so on for every operation.
 _CALIBERS = (
-    ("create_sec", "api_sec"),  # the sandbox creation API call
+    ("op_sec", "api_sec"),  # the operation's own API call (create/snapshot/restore/clone/pause/resume)
     ("usable_sec", "usable_sec"),  # creation -> first probe success (total boot time)
     ("alive_sec", "sandbox_alive_sec"),  # creation -> kill (the sandbox's total execution time)
+    ("dispose_sec", "dispose_sec"),  # per-call recycle teardown (delete/kill after the timed window)
 )
 
 
 def _flat_stats(summary: dict) -> dict:
-    """Flatten the three caliber percentile dicts into create_sec_min/... columns.
+    """Flatten the caliber percentile dicts into op_sec_min/... columns.
 
     Accepts BOTH summary shapes: the in-process aggregate (nested ``api_sec``
     etc.) and the subprocess child's flat ``summary.json`` (which already
-    carries ``create_sec_min`` etc. at the top level) -- the latter passes
+    carries ``op_sec_min`` etc. at the top level) -- the latter passes
     through untouched, so the run-root summary.csv keeps the child's numbers.
     """
     out: dict = {}
@@ -63,6 +66,10 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
         "succeeded": summary.get("succeeded"),
         "failed": summary.get("failed"),
         "throughput_ops_per_sec": summary.get("throughput_ops_per_sec"),
+        # Whole-trial wall clocks (unrelated to the per-op percentiles below).
+        "setup_sec": summary.get("setup_sec"),
+        "phase_wall_sec": summary.get("phase_wall_sec"),
+        "teardown_sec": summary.get("teardown_sec"),
         "probe_count": summary.get("probe_count"),
         "probe_sec_sum": summary.get("probe_sec_sum"),
         "dispose_error_count": summary.get("dispose_error_count"),
@@ -122,6 +129,7 @@ def aggregate_trials(
     results = [r for trial in trials for r in trial.results]
     api = [r.api_sec for r in results if r.status.value == "ok"]
     usable = [r.usable_sec for r in results if r.usable_sec is not None]
+    dispose = [r.dispose_sec for r in results if r.dispose_status == "ok"]
     succeeded = sum(1 for r in results if r.status.value == "ok")
     failed = len(results) - succeeded
     attempted = len(results)
@@ -143,6 +151,7 @@ def aggregate_trials(
         "failed": failed,
         "api_sec": calc_percentiles(api) if api else {},
         "usable_sec": calc_percentiles(usable) if usable else {},
+        "dispose_sec": calc_percentiles(dispose) if dispose else {},
         "usable_native_count": sum(1 for r in results if r.usable_source == "native"),
         "usable_fallback_count": sum(1 for r in results if r.usable_source == "fallback"),
         "usable_native_fraction": (
@@ -215,6 +224,12 @@ def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
 
 
 _SANDBOXES_COLUMNS = [
+    # Trial context (filled by the run-root concatenation; blank in a batch's
+    # own table where the directory already identifies the trial).
+    "operation",
+    "profile",
+    "concurrency",
+    "repeat",
     "sandbox_id",
     "origin",
     "image",
@@ -315,8 +330,11 @@ def write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) 
         writer.writerows(rows)
 
 
-def write_capability_matrix(path: Path, matrix: dict) -> None:
-    _atomic_write_text(path, json.dumps(matrix, indent=2, ensure_ascii=False) + "\n")
+def _fmt_sec(value) -> str:
+    """Compact seconds for the human report (4 significant digits)."""
+    if value is None:
+        return "-"
+    return f"{value:.4g}"
 
 
 def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
@@ -328,17 +346,35 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
             f"ok={summary['succeeded']}/{summary['attempted']} "
             f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
         )
-        # The full caliber set per trial: min / p50 / p95 / p99 / max for each
-        # timing (create = the API call, usable = creation -> first probe
-        # success, alive = creation -> kill, the sandbox's total execution time).
+        # Every operation's own timing set: min / p50 / p95 / p99 / max for
+        #   op    = the operation's API call (create/snapshot/restore/clone/pause/resume call)
+        #   usable= creation -> first probe success (create/restore/clone/resume only)
+        #   alive = creation -> kill (the sandbox's total execution time)
+        #   dispose = the per-call recycle teardown after the timed window
+        # Read through the flattened row: process-isolated trials come back as
+        # the child's flat summary.json (op_sec_* at top level), in-process
+        # ones as the nested aggregate -- flat_trial_row accepts both.
+        flat = flat_trial_row(summary)
         stats = []
-        for label, key in (("create", "api_sec"), ("usable", "usable_sec"), ("alive", "sandbox_alive_sec")):
-            pct = summary.get(key) or {}
-            if pct:
+        for label, prefix in (
+            ("op", "op_sec"),
+            ("usable", "usable_sec"),
+            ("alive", "alive_sec"),
+            ("dispose", "dispose_sec"),
+        ):
+            pct = {stat: flat.get(f"{prefix}_{stat}") for stat in _STAT_KEYS}
+            if any(value is not None for value in pct.values()):
                 stats.append(
-                    f"{label}: min={pct.get('min')} p50={pct.get('p50')} "
-                    f"p95={pct.get('p95')} p99={pct.get('p99')} max={pct.get('max')}"
+                    f"{label}: min={_fmt_sec(pct.get('min'))} p50={_fmt_sec(pct.get('p50'))} "
+                    f"p95={_fmt_sec(pct.get('p95'))} p99={_fmt_sec(pct.get('p99'))} "
+                    f"max={_fmt_sec(pct.get('max'))}"
                 )
+        if flat.get("phase_wall_sec") is not None:
+            stats.append(
+                f"trial: setup={_fmt_sec(flat.get('setup_sec'))}s "
+                f"phase={_fmt_sec(flat.get('phase_wall_sec'))}s "
+                f"teardown={_fmt_sec(flat.get('teardown_sec'))}s"
+            )
         for stat_line in stats:
             lines.append(f"    {stat_line}")
     risky = [

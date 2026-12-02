@@ -31,17 +31,19 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-summary.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like create_sec_p50)
-operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
+summary.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like op_sec_p50)
+operation  profile  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
 create     s1       1            0.017       0.229       0.229       0.028       0.1
 pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
 resume     s1       1            0.211       0.211       0.211       0.226       5.4
 
-report.txt (every trial carries a full percentile block)
+report.txt (percentile block per trial: op=the operation's own call time, usable=creation->usable, alive=total lifetime)
 create  s1  c=1  ok=4/4 tps=6.827 valid=True
-    create: min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
+    op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
+    dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
+    trial: setup=0.0s phase=0.8s teardown=0.1s
 ```
 
 ---
@@ -185,37 +187,35 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 ```
 results/<run>/
-  sandboxes.csv       ← ① THE per-sandbox table: one row per sandbox, whole run
   summary.csv         <- THE overall summary: one flat row per trial (all calibers)
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
-  plan.json / capability-matrix.json
+  plan.json             ← 计划（dry-run 也写这张表 + 能力矩阵在 report.txt）
   <operation>/<profile>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
-    summary.json       <- this batch summary (flat: create_sec_min/p50/.../max)
+    summary.json       <- this batch summary (flat: op_sec_min/p50/.../max)
     sandboxes.csv      <- this batch per-sandbox startup times
     ops.jsonl          <- the single source of truth: one row per timed call
     driver.log         <- child stdout/stderr (process-isolated trials only)
-    trial.json         <- the fully-resolved trial (process-isolated only)
 
 
 
 
 
-- "**What is the p99**" -> `summary.csv`: `create_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
+- "**What is the p99**" -> `summary.csv`: `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
 - "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`.
 
 
-    summary.json                 ← this trial's aggregates (process-isolated trials also carry trial.json/driver.log)
+    summary.json                 ← this batch's flat summary
 ```
 
 Which table for which question:
 
 - "**What happened to THIS sandbox**" → `sandboxes.csv`: `create_sec` (the creation API call), `usable_sec` (creation → first probe success), `alive_sec` (creation → kill, total lifetime), `created_at/killed_at`, `image/wave/cold_warm`, `kill_status` (`ok`/`error`/`open` — `open` means teardown could not kill it; look at those).
-- "**What is the p99**" → `summary.csv`: `create_sec_p99 etc. columns.
+- "**What is the p99**" → `summary.csv`: `op_sec_p99 etc. columns.
 - "**Drill into one call**" → take the `sandbox_id` into `the batch's `ops.jsonl`.
 
-Timing calibers (never mixed): `api_sec` = the bare provider call; `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.
+Timing calibers (never mixed): `api_sec` = the bare provider call (the summary column is `op_sec_*`); `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.
 
 ---
 

@@ -1,9 +1,15 @@
-"""Tests for aenv's faststart surface: profile/probe_ready create_one, no unverified clone."""
+"""Tests for aenv's faststart surface: profile/probe_ready create, checkpoint+fork capabilities."""
 from __future__ import annotations
 
 import inspect
 
-from env_provider import CloneCapable, CreateProfile, EphemeralCapable, LifecycleCapable
+from env_provider import (
+    CheckpointCapable,
+    CloneCapable,
+    CreateProfile,
+    EphemeralCapable,
+    LifecycleCapable,
+)
 from env_provider.aenv import AenvProvider
 
 
@@ -14,16 +20,19 @@ def test_create_one_signature_is_contract_shaped():
     assert "metadata" in sig.parameters
 
 
-def test_capabilities_are_ephemeral_plus_lifecycle_only():
-    """aenv has no verified checkpoint/clone SDK surface: only pause/resume + ephemeral."""
+def test_capabilities_include_checkpoint_and_clone():
+    """AENV's E2B-SDK surface exposes create_snapshot/fork (verified live):
+    aenv declares checkpoint + clone alongside ephemeral + lifecycle."""
     assert issubclass(AenvProvider, EphemeralCapable)
     assert issubclass(AenvProvider, LifecycleCapable)
+    assert issubclass(AenvProvider, CheckpointCapable)
     assert issubclass(AenvProvider, CloneCapable)
-    assert AenvProvider.snapshot_kind == "unknown"
-    # The E2B SDK ships no snapshot/fork API in the installed surface; clone is
-    # only declared once a real fork method is confirmed on a host with the SDK.
-    assert not hasattr(AenvProvider, "clone")
-    assert not hasattr(AenvProvider, "snapshot")
+    assert AenvProvider.snapshot_kind == "memory"
+    assert AenvProvider.restore_kind == "memory"
+    assert AenvProvider.clone_kind == "fork"
+    assert AenvProvider.concurrent_restore_same_snapshot is True
+    for method in ("snapshot", "create_from_snapshot", "delete_snapshot", "clone"):
+        assert callable(getattr(AenvProvider, method))
 
 
 def test_semantics_default_template_boot():
