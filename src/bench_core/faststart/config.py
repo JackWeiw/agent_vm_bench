@@ -170,10 +170,10 @@ def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile
             # placeholder profile -- a multi_image-only suite needs no template.
             return {"default": CreateProfile(label="default")}
         raise ValueError(
-            f"profiles is empty and the {provider!r} block carries no "
-            "template/image to derive a default profile from -- set template "
-            "in the provider block (multi_image-only suites read their images "
-            "from the operation body)"
+            f"the {provider!r} block carries no template/image to boot with "
+            "and this suite is not multi_image-only -- set template: in the "
+            "provider block (multi_image reads its images from the operation "
+            "body)"
         )
     return {"default": CreateProfile(label="default", template=template, image=image)}
 

@@ -4,7 +4,7 @@
 # RUN:
 #   PYTHONPATH=src python3 -m bench_core.faststart.cli --suite config/faststart/smoke.yaml
 #
-# NOTE: the profile names and image lists below are FAKE -- this suite
+# NOTE: the template and image lists below are FAKE -- this suite
 # verifies the toolchain, not a backend. Real runs: suite-aenv.yaml (or a
 # self-contained suite with your provider's block inline).
 

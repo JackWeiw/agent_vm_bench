@@ -80,12 +80,6 @@ verification:
   samples: 3              # sample 模式抽查条数
   strict: true            # 校验失败 → trial 无效
 
-# ══════════════════ profiles（不需要）══════════════════
-# 不需要 profiles 段：单模板直接写在上面的 provider 块（如 aenv: template: ...），
-# 所有创建类操作都用它；multi_image 用 operations 里的 image_list_file /
-# image_pattern。多规格档位、批量模板（profiles / profiles_from + --profiles 过滤）
-# 仍是可选的进阶用法。
-
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。
 # --operations create,restore 过滤；--concurrency 1,10 过滤并发点。

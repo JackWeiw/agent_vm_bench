@@ -65,7 +65,7 @@ create  s1  c=1  ok=4/4 tps=6.827 valid=True
 | 操作 | 一句话 | 需要 provider 支持 |
 |---|---|---|
 | `create` | 反复创建同一模板/镜像，测创建 API 的时延和吞吐 | 基础能力 |
-| `multi_image` | 一次拉起**大量不同镜像**，按冷/热波次，测镜像分发与缓存 | profile 支持 `image` |
+| `multi_image` | 一次拉起**大量不同镜像**，按冷/热波次，测镜像分发与缓存 | `image_list_file` / `image_pattern` |
 | `snapshot` | 对运行中的沙箱打检查点 | CheckpointCapable |
 | `restore` | 从检查点**新建**沙箱 | CheckpointCapable |
 | `rollback` | 把运行中沙箱**原地**回退到检查点 | RollbackCapable |
@@ -90,10 +90,6 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 ### 配置示例（每个操作一段，可直接抄进 suite）
 
 ```yaml
-# 不需要 profiles 段：模板写在上面的 provider 块（aenv: template: ...），所有
-# 创建类操作都用它；multi_image 用 image_list_file / image_pattern 读镜像列表。
-# 多规格档位、批量模板（profiles / profiles_from）仍是可选的进阶用法。
-
 operations:
   # 并发梯度 × 请求量（grid: product 是全组合，zip 是按位配对）
   create:
@@ -159,7 +155,7 @@ verification:                              # default_mode: none|sample|all, samp
 ## 5. 命令行参数
 
 ```
-faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p,q]
+faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
@@ -168,7 +164,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 | 参数 | 作用 |
 |---|---|
-| `--operations / --profiles / --concurrency` | 三个正交过滤器，只跑交集（`--profiles` 仅在显式多档位配置时有意义） |
+| `--operations / --concurrency` | 两个正交过滤器，只跑交集 |
 | `--repeats N` | 整 trial 重复 N 次（覆盖 suite 里的 repeats） |
 | `--estimate` | 打印规模/live 峰值/总请求数后退出，不碰后端 |
 | `--dry-run` | 校验 + 展开计划 + 写 plan.json 后退出，不碰后端 |

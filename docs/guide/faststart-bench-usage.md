@@ -65,7 +65,7 @@ Before scaling, run `--estimate`: it prints the trial count, live peak, and tota
 | Operation | In one sentence | Requires |
 |---|---|---|
 | `create` | Create the same template/image repeatedly; measure creation latency and throughput | EphemeralCapable |
-| `multi_image` | Boot **many different images** at once in cold/warm waves; measure image distribution and caching | `image` profile field |
+| `multi_image` | Boot **many different images** at once in cold/warm waves; measure image distribution and caching | `image_list_file` / `image_pattern` |
 | `snapshot` | Checkpoint a running sandbox | CheckpointCapable |
 | `restore` | Boot a NEW sandbox from a checkpoint | CheckpointCapable |
 | `rollback` | Revert a running sandbox in place | RollbackCapable |
@@ -90,11 +90,6 @@ Note: `rollback` is **declared by no backend today** (aenv restores by booting a
 ### Configuration examples (copy into a suite)
 
 ```yaml
-# no profiles section: the template comes from the selected provider block
-# (aenv: template: ...), and every create-style operation uses it; multi_image
-# reads its images from image_list_file / image_pattern. Multiple spec tiers
-# stay available as the optional profiles: / profiles_from: setup.
-
 operations:
   # concurrency gradient x request count (grid: product = full cross, zip = pairwise)
   create:
@@ -162,7 +157,7 @@ Validation is operation-table-driven and fails fast: `hold_sec` only on pause/re
 ## 5. CLI flags
 
 ```
-faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p,q]
+faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
@@ -171,7 +166,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 | Flag | Effect |
 |---|---|
-| `--operations / --profiles / --concurrency` | three orthogonal filters, run the intersection (`--profiles` only matters with an explicit multi-profile setup) |
+| `--operations / --concurrency` | two orthogonal filters, run the intersection |
 | `--repeats N` | repeat every whole trial N times (overrides the suite) |
 | `--estimate` | print size/live-peak/request total, then exit — no backend calls |
 | `--dry-run` | validate + expand the plan + write plan.json, then exit — no backend calls |
