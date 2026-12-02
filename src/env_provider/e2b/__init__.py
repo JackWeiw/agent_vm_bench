@@ -83,6 +83,11 @@ class E2BProvider(EnvironmentProvider):
         self._config = config
         self._stop_event = stop_event
         self._manager: SandboxManager | None = None
+        # Lazy-init guard: concurrent creates must share ONE manager. Without
+        # it a second thread builds a rival manager, overwrites _manager, and
+        # the first thread's sandbox states become unreachable (probes then
+        # fail with "No E2B handle for sandbox index N").
+        self._manager_lock = threading.Lock()
 
     @property
     def manager(self) -> SandboxManager:
@@ -93,7 +98,9 @@ class E2BProvider(EnvironmentProvider):
         ``_manager`` directly.
         """
         if self._manager is None:
-            self._manager = SandboxManager(self._kernel_config, self._config, self._stop_event)
+            with self._manager_lock:
+                if self._manager is None:
+                    self._manager = SandboxManager(self._kernel_config, self._config, self._stop_event)
         return self._manager
 
     # ------------------------------------------------------------------ lifecycle
