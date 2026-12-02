@@ -317,7 +317,7 @@ class Workload:
     """One trial's load shape: concurrency / slots / request count / reuse.
 
     ``slots = 0`` means the operation has no source sandboxes; sourceful
-    operations default ``slots`` to the concurrency (planner-side). ``rounds``
+    operations default ``slots`` to the concurrency (planner-side). ``iterations``
     reuses each source slot that many times within the trial; ``recycle=None``
     reads the operation table's ``default_recycle``. ``images``/``replicas``
     are set only for the ``multi_image`` schedule.
@@ -326,7 +326,7 @@ class Workload:
     concurrency: int
     slots: int = 0
     requests: int | None = None
-    rounds: int = 1
+    iterations: int = 1
     hold_sec: float = 0.0
     recycle: bool | None = None
     schedule: Schedule = Schedule.FLAT

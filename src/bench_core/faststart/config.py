@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 _ALLOWED_BODY_KEYS = {
     "concurrency",
     "requests",
-    "rounds",
+    "iterations",
     "repeats",
     "slots",
     "hold_sec",
@@ -94,9 +94,69 @@ def _readiness(raw: dict) -> Readiness:
     )
 
 
+def _profiles_from(raw: dict, path: Path) -> dict[str, CreateProfile]:
+    """Resolve ``profiles_from``: a bulk profile source (file or pattern).
+
+    - ``file``: one profile per line, ``label: template/image`` (or a bare
+      value -- the value doubles as the label).
+    - ``pattern`` + ``count`` (+ optional ``label_prefix``): ``count`` labels
+      ``<prefix>000..`` each mapped to ``pattern.format(i=i)`` -- 100 templates
+      in one line instead of 100.
+    """
+    src = raw.get("profiles_from") or {}
+    if not isinstance(src, dict) or not src:
+        raise ValueError("profiles_from must be a mapping with 'file' or 'pattern'+'count'")
+    entries: list[tuple[str, str | None]] = []
+    if src.get("file"):
+        base = path.parent
+        fpath = base / src["file"]
+        if not fpath.exists():
+            fpath = Path(src["file"])
+        if not fpath.exists():
+            raise ValueError(f"profiles_from.file not found: {src['file']}")
+        for line_no, line in enumerate(fpath.read_text(encoding="utf-8").splitlines(), start=1):
+            value = line.strip()
+            if not value or value.startswith("#"):
+                continue
+            label, sep, template = value.partition(":")
+            if sep:
+                entries.append((label.strip(), template.strip()))
+            else:
+                entries.append((value, value))
+    elif src.get("pattern"):
+        count = int(src.get("count", 0))
+        if count < 1:
+            raise ValueError("profiles_from.count must be >= 1 when pattern is set")
+        prefix = src.get("label_prefix", "img")
+        entries = [(f"{prefix}{i:03d}", src["pattern"].format(i=i)) for i in range(count)]
+    else:
+        raise ValueError("profiles_from needs either 'file' or 'pattern'+'count'")
+    if not entries:
+        raise ValueError("profiles_from resolved to zero profiles")
+    return {label: CreateProfile(label=label, template=template, image=template) for label, template in entries}
+
+
+def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile]:
+    """A missing ``profiles`` section derives one default profile from the
+    selected provider's own ``template``/``image`` -- single-template suites
+    carry no boilerplate."""
+    block = raw.get(provider) or {}
+    template = block.get("template")
+    image = block.get("image")
+    if not template and not image:
+        raise ValueError(
+            f"profiles is empty and the {provider!r} block carries no "
+            "template/image to derive a default profile from -- add profiles: "
+            "or set template/image in the provider block"
+        )
+    return {"default": CreateProfile(label="default", template=template, image=image)}
+
+
 def load_suite(path: str | Path) -> SuiteConfig:
     """Parse a suite YAML into a :class:`SuiteConfig` (structural only; see validate_suite)."""
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    if raw.get("profiles") and raw.get("profiles_from"):
+        raise ValueError("use either profiles: or profiles_from: -- not both")
     profiles = {
         label: CreateProfile(
             label=label,
@@ -106,6 +166,8 @@ def load_suite(path: str | Path) -> SuiteConfig:
         )
         for label, body in (raw.get("profiles") or {}).items()
     }
+    if not profiles and raw.get("profiles_from"):
+        profiles = _profiles_from(raw, Path(path))
     operations: dict[str, list[dict]] = {}
     for name, body in (raw.get("operations") or {}).items():
         if isinstance(body, list):
@@ -143,7 +205,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
             samples=int(v.get("samples", 3)),
             strict=bool(v.get("strict", True)),
         ),
-        profiles=profiles,
+        profiles=profiles if profiles else _derive_default_profile(raw, raw.get("provider", "fake")),
         operations=operations,
         raw=raw,
     )
@@ -215,9 +277,9 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
         raise ValueError(f"{name}: slots must be 0 for source-less operations")
 
     if name in ("pause", "resume"):
-        rounds = body.get("rounds")
-        if rounds is not None and int(rounds) != 1:
-            raise ValueError(f"{name}: a source is consumed by one call, rounds must be 1")
+        iterations = body.get("iterations")
+        if iterations is not None and int(iterations) != 1:
+            raise ValueError(f"{name}: a source is consumed by one call, iterations must be 1")
         slots = int(body.get("slots", concs[0]))
         if slots < 1:
             raise ValueError(f"{name}: slots must be >= 1")
@@ -231,25 +293,25 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
             raise ValueError(f"{name}: replicas must be >= 1")
         if not _load_images(body, suite):
             raise ValueError(f"{name}: image_list_file or image_pattern+image_count must resolve to a non-empty list")
-        if body.get("rounds") is not None:
-            logger.warning("%s: rounds is ignored for multi_image (requests = images x replicas)", name)
+        if body.get("iterations") is not None:
+            logger.warning("%s: iterations is ignored for multi_image (requests = images x replicas)", name)
 
     reqs = _one_or_list(body.get("requests"))
-    rounds_set = body.get("rounds")
-    if reqs and rounds_set is not None:
-        logger.warning("%s: both requests and rounds are set; rounds is ignored for the request count", name)
+    iterations_set = body.get("iterations")
+    if reqs and iterations_set is not None:
+        logger.warning("%s: both requests and iterations are set; iterations is ignored for the request count", name)
     if name not in ("pause", "resume") and reqs:
         for conc in concs:
             if conc > max(int(r) for r in reqs):
                 logger.warning("%s: concurrency %d exceeds requests (queue never saturates)", name, conc)
 
 
-def _requests_for(name: str, body: dict, slots: int, rounds: int, suite: SuiteConfig) -> int:
+def _requests_for(name: str, body: dict, slots: int, iterations: int, suite: SuiteConfig) -> int:
     if name == "multi_image":
         return len(_load_images(body, suite)) * int(body.get("replicas", 1))
     if body.get("requests") is not None:
         return int(_one_or_list(body["requests"])[0])
-    return slots * rounds
+    return slots * iterations
 
 
 def expand_plan(
@@ -299,8 +361,10 @@ def expand_plan(
                     if conc_filter and conc not in conc_filter:
                         continue
                     slots = int(body.get("slots", conc)) if op.source.value != "none" else 0
-                    rounds = int(body.get("rounds", 1))
-                    requests = req_value if req_value is not None else _requests_for(name, body, slots, rounds, suite)
+                    iterations = int(body.get("iterations", 1))
+                    requests = (
+                        req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
+                    )
                     if name == "restore" and body.get("restore_source") == "independent":
                         # One source + snapshot per request: setup cost is O(requests).
                         if requests >= 100:
@@ -354,7 +418,7 @@ def workload_for(suite: SuiteConfig, trial: Trial) -> Workload:
         concurrency=trial.concurrency,
         slots=trial.slots,
         requests=trial.requests,
-        rounds=int(body.get("rounds", 1)),
+        iterations=int(body.get("iterations", 1)),
         hold_sec=float(body.get("hold_sec", 0.0) or 0.0),
         recycle=None if body.get("recycle") is None else bool(body["recycle"]),
         schedule=op.schedule,
