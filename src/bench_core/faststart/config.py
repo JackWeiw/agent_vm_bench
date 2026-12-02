@@ -147,8 +147,15 @@ def _profiles_from(raw: dict, path: Path) -> dict[str, CreateProfile]:
 def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile]:
     """A missing ``profiles`` section derives one default profile from the
     selected provider's own ``template``/``image`` -- single-template suites
-    carry no boilerplate."""
-    block = raw.get(provider) or {}
+    carry no boilerplate.
+
+    ``aenv-go`` inherits key-by-key from the ``aenv:`` block (its own block
+    only carries overrides), so the derivation merges the same way.
+    """
+    block_key = provider.replace("-", "_")
+    block = dict(raw.get(provider) or {}) or dict(raw.get(block_key) or {})
+    if block_key == "aenv_go":
+        block = {**(raw.get("aenv") or {}), **block}
     template = block.get("template")
     image = block.get("image")
     if not template and not image:
@@ -370,7 +377,9 @@ def expand_plan(
                         continue
                     slots = int(body.get("slots", conc)) if op.source.value != "none" else 0
                     iterations = int(body.get("iterations", 1))
-                    requests = req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
+                    requests = (
+                        req_value if req_value is not None else _requests_for(name, body, slots, iterations, suite)
+                    )
                     if name == "restore" and body.get("restore_source") == "independent":
                         # One source + snapshot per request: setup cost is O(requests).
                         if requests >= 100:

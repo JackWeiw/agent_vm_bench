@@ -310,3 +310,36 @@ def test_profiles_from_sets_only_the_provider_field(tmp_path):
     assert suite.profiles["img001"].image == "img-1"
     assert suite.profiles["img001"].template is None
     assert _preflight_profiles(suite, _provider_class("sandboxsched"), strict=True) == ["img000", "img001"]
+
+
+def test_aenv_go_derives_profile_from_aenv_block(tmp_path):
+    """aenv-go inherits the aenv block key-by-key; an empty aenv_go block must
+    still derive the default profile from the aenv template."""
+    from bench_core.faststart.config import load_suite
+
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        "provider: aenv-go\n"
+        'aenv: {template: "inherited-tpl"}\n'
+        "aenv_go: {}\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(suite_yaml)
+    assert suite.profiles["default"].template == "inherited-tpl"
+
+
+def test_aenv_go_template_override_in_its_own_block(tmp_path):
+    """An explicit template in aenv_go: overrides the inherited aenv one."""
+    from bench_core.faststart.config import load_suite
+
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        "provider: aenv-go\n"
+        'aenv: {template: "base-tpl"}\n'
+        'aenv_go: {template: "go-tpl"}\n'
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(suite_yaml)
+    assert suite.profiles["default"].template == "go-tpl"
