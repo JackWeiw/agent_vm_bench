@@ -15,7 +15,7 @@ cd /tmp/faststart-bench-wt        # the branch's worktree (or any checkout of it
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# 2. Real backend (local AENV server, 4 trials, ~15 seconds; add --dry-run to preview)
+# 2. Real backend (local AENV server, all 8 operations, ~1 minute; add --dry-run to preview)
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/suite.yaml --output-root results/fs-aenv
 
@@ -53,7 +53,7 @@ create  c=1  ok=4/4 tps=6.827 valid=True
 | Tier | Command | Verifies |
 |---|---|---|
 | **Tier 0: fake** | `--suite config/faststart/smoke.yaml --provider fake` | The toolchain itself. No SDK, seconds, all 8 operations |
-| **Tier 1: real, small** | `--suite config/faststart/suite.yaml` | The real-backend chain works (credentials/endpoints/probe/reaping), 4 trials |
+| **Tier 1: real, small** | `--suite config/faststart/suite.yaml` | The real-backend chain works (credentials/endpoints/probe/reaping), all 8 operations (unsupported ones auto-skip), ~1 minute |
 | **Tier 2: scale up** | edit `concurrency`/`requests` in the suite, rerun | Degradation curves. `--estimate` first; `--max-live N` as a guard |
 
 Before scaling, run `--estimate`: it prints the trial count, live peak, and total requests without touching the backend. `--max-live 50` refuses to run when the estimated live peak exceeds 50 sandboxes (protects the backend).
@@ -131,7 +131,7 @@ operations:
 
 `grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. Without a `requests` list `grid` has no effect: requests come from `slots × iterations` (multi_image: images × replicas).
 
-Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified). `results/` is local scratch — never commit it.
+Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified; all 8 operations are enabled, multi_image reads `config/faststart/images.txt`). `results/` is local scratch — never commit it.
 
 ---
 

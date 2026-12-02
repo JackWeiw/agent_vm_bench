@@ -143,45 +143,45 @@ operations:
   # 需要能力：EphemeralCapable + 镜像清单；总沙箱数 = 镜像数 × replicas
   #   波 0 每镜像起 1 个（cold = 首次拉取），后续波补副本（warm = 走缓存）
   #   波间串行，波内最多 concurrency 个在飞；所有沙箱活到 teardown
-  # 字段：镜像来源二选一 —— image_list_file（一行一个镜像，推荐）
-  #       或 image_pattern + image_count 按模板批量生成
-  # multi_image:
-  #   - image_list_file: images.txt
-  #     replicas: 8
-  #     concurrency: 160
+  # 镜像来源：config/faststart/images.txt（一行一个模板名/镜像名，见该文件）
+  multi_image:
+    - image_list_file: images.txt
+      replicas: 2
+      concurrency: 2
 
   # ---- snapshot：给运行中的沙箱做检查点 ----------------------------------
   # 需要能力：CheckpointCapable（aenv / aenv-go / sandboxsched / fake）
-  # 字段：concurrency = 并发梯度；repeats = 整 trial 重复次数（取中位数）
-  # snapshot:
-  #   concurrency: [1, 50]
-  #   repeats: 5
+  snapshot:
+    concurrency: [1]
+    iterations: 1
+    repeats: 1
 
   # ---- restore：从检查点新起沙箱 -----------------------------------------
   # 需要能力：CheckpointCapable
-  # 字段：restore_source = shared（多请求共享同一快照并发恢复）
-  #       或 independent（各自快照）
-  # restore:
-  #   concurrency: [1, 10]
-  #   requests: [100]
-  #   restore_source: shared
+  # restore_source = shared（多请求共享同一快照并发恢复）| independent
+  restore:
+    concurrency: [1]
+    requests: [2]
+    restore_source: shared
 
   # ---- rollback：把运行中的沙箱原地回退到检查点 --------------------------
-  # 需要能力：RollbackCapable —— 目前没有后端声明，矩阵会自动跳过
-  # rollback:
-  #   concurrency: [1, 5, 10]
+  # 需要能力：RollbackCapable —— 目前没有后端声明，运行时自动跳过
+  rollback:
+    concurrency: [1]
 
   # ---- clone：fork 运行中的沙箱成新沙箱 ----------------------------------
   # 需要能力：CloneCapable（aenv / aenv-go / fake 用 fork 实现）
-  # clone:
-  #   concurrency: [1, 10, 20, 50]
+  clone:
+    concurrency: [1]
+    requests: [2]
 
   # ---- pause / resume：挂起与恢复，hold_sec 直接体现在沙箱存活时间里 ----
   # 需要能力：LifecycleCapable（aenv / aenv-go / sandboxsched / cubesandbox）
-  # 字段：hold_sec = 挂起停留秒数（pause 计时后保持，resume 计时前保持）
   pause:
     concurrency: [1]
+    slots: 1
     hold_sec: 5
   resume:
     concurrency: [1]
+    slots: 1
     hold_sec: 5

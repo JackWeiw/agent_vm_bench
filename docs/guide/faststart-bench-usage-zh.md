@@ -15,7 +15,7 @@ cd /tmp/faststart-bench-wt        # 分支所在工作树（或任意检出本�
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# ② 真实后端（本机 AENV 服务，4 个 trial，约 15 秒；先加 --dry-run 看计划）
+# ② 真实后端（本机 AENV 服务，8 个操作全跑，约 1 分钟；先加 --dry-run 看计划）
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/suite.yaml --output-root results/fs-aenv
 
@@ -53,7 +53,7 @@ create  c=1  ok=4/4 tps=6.827 valid=True
 | 层 | 命令 | 验证什么 |
 |---|---|---|
 | **Tier 0：fake** | `--suite config/faststart/smoke.yaml --provider fake` | 工具链本身。无 SDK、秒级、8 个操作全跑 |
-| **Tier 1：真实小流量** | `--suite config/faststart/suite.yaml` | 真后端链路通（凭证/端点/探测/回收），4 个 trial |
+| **Tier 1：真实小流量** | `--suite config/faststart/suite.yaml` | 真后端链路通（凭证/端点/探测/回收），8 个操作全跑（不支持的后端自动跳过），约 1 分钟 |
 | **Tier 2：放大** | 改 suite 里的 `concurrency`/`requests` 后重跑 | 退化曲线。先 `--estimate` 看规模，必要时 `--max-live N` 设峰值守卫 |
 
 放大前建议先 `--estimate`：它打印 trial 数、live 峰值、总请求数，不碰后端。`--max-live 50` 表示估算峰值超过 50 个存活沙箱就直接拒绝（保护后端）。
@@ -129,7 +129,7 @@ operations:
 
 `grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。不给 `requests` 列表时 `grid` 不生效：requests 由 `slots × iterations` 决定（multi_image 为 镜像数 × replicas）。
 
-内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测）。`results/` 是本地产物目录，不要提交。
+内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测；8 个操作全部启用，multi_image 读 `config/faststart/images.txt`）。`results/` 是本地产物目录，不要提交。
 
 ---
 
