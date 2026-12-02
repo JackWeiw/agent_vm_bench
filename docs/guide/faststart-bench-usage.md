@@ -31,7 +31,7 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-sandbox-stats.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like create_sec_p50)
+summary.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like create_sec_p50)
 operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
 create     s1       1            0.017       0.229       0.229       0.028       0.1
 pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
@@ -186,23 +186,34 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 ```
 results/<run>/
   sandboxes.csv       ← ① THE per-sandbox table: one row per sandbox, whole run
-  sandbox-stats.csv   ← ② THE percentile table: one row per trial
-  suite-summary.csv   ← median across repeats
-  trials.csv          ← one row per trial (validity + failure reason)
-  multi_image.csv     ← cold/warm detail
-  report.txt          ← human summary + [flags] risk markers
+  summary.csv         <- THE overall summary: one flat row per trial (all calibers)
+  sandboxes.csv       <- every sandbox of the run (concatenated from batches)
+  report.txt          <- human summary + [flags] risk markers
   plan.json / capability-matrix.json
-  <operation>/<profile>/c<C>/r<R>/repeat-NN/
-    ops.jsonl                    ← the single source of truth: one row per timed call (with sandbox_id)
-    sandbox-lifetimes.jsonl      ← every sandbox's full lifecycle (including un-reaped ones)
+  <operation>/<profile>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
+    summary.json       <- this batch summary (flat: create_sec_min/p50/.../max)
+    sandboxes.csv      <- this batch per-sandbox startup times
+    ops.jsonl          <- the single source of truth: one row per timed call
+    driver.log         <- child stdout/stderr (process-isolated trials only)
+    trial.json         <- the fully-resolved trial (process-isolated only)
+
+
+
+
+
+- "**What is the p99**" -> `summary.csv`: `create_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
+- "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
+- "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`.
+
+
     summary.json                 ← this trial's aggregates (process-isolated trials also carry trial.json/driver.log)
 ```
 
 Which table for which question:
 
 - "**What happened to THIS sandbox**" → `sandboxes.csv`: `create_sec` (the creation API call), `usable_sec` (creation → first probe success), `alive_sec` (creation → kill, total lifetime), `created_at/killed_at`, `image/wave/cold_warm`, `kill_status` (`ok`/`error`/`open` — `open` means teardown could not kill it; look at those).
-- "**What is the p99**" → `sandbox-stats.csv`: `create_sec_*`, `usable_sec_*`, `alive_sec_*`, seven stats each.
-- "**Drill into one call**" → take the `sandbox_id` into `ops.jsonl` / `sandbox-lifetimes.jsonl`.
+- "**What is the p99**" → `summary.csv`: `create_sec_p99 etc. columns.
+- "**Drill into one call**" → take the `sandbox_id` into `the batch's `ops.jsonl`.
 
 Timing calibers (never mixed): `api_sec` = the bare provider call; `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.
 

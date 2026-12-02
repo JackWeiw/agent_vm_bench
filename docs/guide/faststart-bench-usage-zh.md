@@ -31,7 +31,7 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-sandbox-stats.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列；下面列名有删节，真实列名形如 create_sec_p50）
+summary.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列；下面列名有删节，真实列名形如 create_sec_p50）
 operation  profile  concurrency  create_p50  create_p95  create_p99  usable_p50  alive_p50
 create     s1       1            0.017       0.229       0.229       0.028       0.1
 pause      s1       1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
@@ -181,26 +181,30 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 ## 6. 结果怎么看
 
+**两层结构**：run 根目录放整体总结，每个批次目录放本批的明细。
+
 ```
-results/<run>/
-  sandboxes.csv       ← ①总表：每个沙箱一行（本次 run 全部）
-  sandbox-stats.csv   ← ②统计表：每 trial 一行百分位
-  suite-summary.csv   ← 跨 repeats 取中位数
-  trials.csv          ← 每 trial 一行（含 valid 与失败原因）
-  multi_image.csv     ← 多镜像冷/热明细
-  report.txt          ← 人读摘要 + [flags] 风险标记
-  plan.json / capability-matrix.json
-  <operation>/<profile>/c<C>/r<R>/repeat-NN/
-    ops.jsonl                    ← 唯一真相源：每次调用一行（含 sandbox_id）
-    sandbox-lifetimes.jsonl      ← 每沙箱完整生命周期（含未回收的）
-    summary.json                 ← 本 trial 聚合（process 隔离另有 trial.json/driver.log）
+results/<run>/                          ← run 根（整体）
+  summary.csv         ← 整体总结：每 trial 一行，全口径 min/p50/p90/p95/p99/avg/max
+  sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
+  report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
+  plan.json             ← 展开后的 trial 列表
+  capability-matrix.json ← 各后端能力矩阵
+  <operation>/<profile>/c<C>/r<R>/repeat-NN/   ← 批次目录（本批明细）
+    summary.json       ← 本批总结：扁平指标（create_sec_min/p50/…/max 等）
+    sandboxes.csv      ← 本批每沙箱启动时间表
+    ops.jsonl          ← 唯一真相源：每次调用一行（含 sandbox_id）
+    driver.log         ← 子进程 stdout/stderr（仅 process 隔离）
+    trial.json         ← 完全解析后的 trial（仅 process 隔离）
 ```
 
-三张表怎么选：
+怎么查：
 
-- 想知道"**某个沙箱**发生了什么" → `sandboxes.csv`：`create_sec`（创建 API 耗时）、`usable_sec`（创建→首次探测成功）、`alive_sec`（创建→销毁的总存活）、`created_at/killed_at`、`image/wave/cold_warm`、`kill_status`（ok/error/open——open 表示 teardown 没能杀掉，需要人工关注）。
-- 想知道"**p99 是多少**" → `sandbox-stats.csv`：`create_sec_*`、`usable_sec_*`、`alive_sec_*` 各 7 个分位列。
-- 想**下钻单次调用** → 按上面的 `sandbox_id` 去 `ops.jsonl` / `sandbox-lifetimes.jsonl`。
+- "**p99 是多少**" → `summary.csv` 的 `create_sec_p99` / `usable_sec_p99` / `alive_sec_p99` 列。
+- "**某个沙箱发生了什么**" → `sandboxes.csv`（run 根或批次均可）：`create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`（ok/error/open）。
+- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。
+- "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
+- **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
 
 计时口径（互不掺水）：`api_sec`=provider 调用本身；`usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入成功率但不进时延分布。
 
