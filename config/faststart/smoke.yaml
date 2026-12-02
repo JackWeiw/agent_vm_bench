@@ -10,6 +10,8 @@
 
 provider: fake            # in-memory backend; no SDK required
 isolation: inprocess      # fake is trusted -- runs in this process (auto would also pick inprocess)
+fake: {template: "1vcpu-1gib"}   # the template the create-style ops boot (fake ignores the value;
+                                 #  multi_image reads its images from smoke-images.txt instead)
 
 readiness:                # fake exec returns instantly; tight probe settings keep it snappy
   interval_start_ms: 5
@@ -19,9 +21,6 @@ timeouts:
   request_sec: 10
   trial_sec: 60
   teardown_sec: 10
-
-profiles:
-  s1: {template: "1vcpu-1gib"}   # fake name -- anything works
 
 operations:               # all 8 operations, tiny scale
   create: {concurrency: [1, 2], requests: [5]}

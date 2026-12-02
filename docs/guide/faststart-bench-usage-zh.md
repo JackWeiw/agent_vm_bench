@@ -90,9 +90,9 @@ provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则
 ### 配置示例（每个操作一段，可直接抄进 suite）
 
 ```yaml
-profiles:
-  s1: {template: "01a21250-…"}            # aenv：模板=部署的快照 ID
-  s2: {image: "registry/x:1gib"}          # sandboxsched/docker：镜像引用
+# 不需要 profiles 段：模板写在上面的 provider 块（aenv: template: ...），所有
+# 创建类操作都用它；multi_image 用 image_list_file / image_pattern 读镜像列表。
+# 多规格档位、批量模板（profiles / profiles_from）仍是可选的进阶用法。
 
 operations:
   # 并发梯度 × 请求量（grid: product 是全组合，zip 是按位配对）
@@ -168,7 +168,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 | 参数 | 作用 |
 |---|---|
-| `--operations / --profiles / --concurrency` | 三个正交过滤器，只跑交集 |
+| `--operations / --profiles / --concurrency` | 三个正交过滤器，只跑交集（`--profiles` 仅在显式多档位配置时有意义） |
 | `--repeats N` | 整 trial 重复 N 次（覆盖 suite 里的 repeats） |
 | `--estimate` | 打印规模/live 峰值/总请求数后退出，不碰后端 |
 | `--dry-run` | 校验 + 展开计划 + 写 plan.json 后退出，不碰后端 |
@@ -217,7 +217,7 @@ results/<run>/                          ← run 根（整体）
 
 ## 7. 对接真实后端：各 provider 的配置块（复制即用）
 
-驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致。**provider 连接块直接写进你的 suite YAML**（和 `profiles:`/`operations:` 平级）。每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`，实现 `cleanup_managed` 的后端可用它精确回收本 run 的资源。
+驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致。**provider 连接块直接写进你的 suite YAML**（和 `operations:` 平级）。每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`，实现 `cleanup_managed` 的后端可用它精确回收本 run 的资源。
 
 ### aenv（本机 AENV 服务，已实测）
 

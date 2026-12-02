@@ -78,17 +78,11 @@ verification:
   samples: 3              # sample 模式抽查条数
   strict: true            # 校验失败 → trial 无效
 
-# ══════════════════ profiles（可选）══════════════════
-# 省略时自动从所选 provider 块的 template/image 派生一个默认 profile——
-# 单模板场景不用写。需要多规格档位时才展开（--profiles 过滤）：
-# profiles:
-#   s1: {template: "openclaw-coding-python-v1"}
-# 100 个模板用 profiles_from 一行搞定（field: template|image 按后端选）：
-#   profiles_from:
-#     pattern: "registry.local/img-{i:03d}:latest"
-#     count: 100
-#     label_prefix: img
-#     field: image
+# ══════════════════ profiles（不需要）══════════════════
+# 不需要 profiles 段：单模板直接写在上面的 provider 块（如 aenv: template: ...），
+# 所有创建类操作都用它；multi_image 用 operations 里的 image_list_file /
+# image_pattern。多规格档位、批量模板（profiles / profiles_from + --profiles 过滤）
+# 仍是可选的进阶用法。
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。

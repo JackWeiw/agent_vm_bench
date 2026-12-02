@@ -90,9 +90,10 @@ Note: `rollback` is **declared by no backend today** (aenv restores by booting a
 ### Configuration examples (copy into a suite)
 
 ```yaml
-profiles:
-  s1: {template: "01a21250-…"}            # aenv: template = the deployment's snapshot id
-  s2: {image: "registry/x:1gib"}          # sandboxsched/docker: image ref
+# no profiles section: the template comes from the selected provider block
+# (aenv: template: ...), and every create-style operation uses it; multi_image
+# reads its images from image_list_file / image_pattern. Multiple spec tiers
+# stay available as the optional profiles: / profiles_from: setup.
 
 operations:
   # concurrency gradient x request count (grid: product = full cross, zip = pairwise)
@@ -170,7 +171,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 
 | Flag | Effect |
 |---|---|
-| `--operations / --profiles / --concurrency` | three orthogonal filters, run the intersection |
+| `--operations / --profiles / --concurrency` | three orthogonal filters, run the intersection (`--profiles` only matters with an explicit multi-profile setup) |
 | `--repeats N` | repeat every whole trial N times (overrides the suite) |
 | `--estimate` | print size/live-peak/request total, then exit — no backend calls |
 | `--dry-run` | validate + expand the plan + write plan.json, then exit — no backend calls |

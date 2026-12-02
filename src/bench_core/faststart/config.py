@@ -163,10 +163,17 @@ def _derive_default_profile(raw: dict, provider: str) -> dict[str, CreateProfile
     template = block.get("template")
     image = block.get("image")
     if not template and not image:
+        operations = set(raw.get("operations") or {})
+        if operations and operations <= {"multi_image"}:
+            # multi_image is driven by its image list: every request overrides
+            # the profile with its wave's image, so the plan only needs a
+            # placeholder profile -- a multi_image-only suite needs no template.
+            return {"default": CreateProfile(label="default")}
         raise ValueError(
             f"profiles is empty and the {provider!r} block carries no "
-            "template/image to derive a default profile from -- add profiles: "
-            "or set template/image in the provider block"
+            "template/image to derive a default profile from -- set template "
+            "in the provider block (multi_image-only suites read their images "
+            "from the operation body)"
         )
     return {"default": CreateProfile(label="default", template=template, image=image)}
 

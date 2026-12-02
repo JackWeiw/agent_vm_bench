@@ -199,3 +199,43 @@ operations:
     assert mi_wl.replicas == 3
     assert mi_wl.requests == 3
     assert workload_for(suite, pause_trial).hold_sec == 5.0
+
+
+def test_provider_block_template_is_the_default_profile(tmp_path):
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        """
+provider: aenv
+aenv: {template: "snap-123"}
+operations:
+  create: {concurrency: [1], requests: [1]}
+""",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    assert set(suite.profiles) == {"default"}
+    assert suite.profiles["default"].template == "snap-123"
+
+
+def test_multi_image_only_suite_needs_no_profiles_or_template(tmp_path):
+    images = tmp_path / "images.txt"
+    images.write_text("img-a\nimg-b\n", encoding="utf-8")
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        f"""
+provider: docker
+isolation: inprocess
+operations:
+  multi_image:
+    - image_list_file: {images}
+      replicas: 2
+      concurrency: 2
+""",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    validate_suite(suite)
+    assert set(suite.profiles) == {"default"}
+    plan = expand_plan(suite)
+    assert [t.operation for t in plan] == ["multi_image"]
+    assert workload_for(suite, plan[0]).images == ("img-a", "img-b")
