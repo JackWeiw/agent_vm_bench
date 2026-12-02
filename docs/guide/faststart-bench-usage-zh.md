@@ -138,6 +138,7 @@ aenv:
 
 provider: aenv                             # 用哪个后端
 isolation: auto                            # auto | process | inprocess
+cooldown_sec: 5                            # 每个 trial 回收后、下一个开始前的 calm-down（秒）
 max_live: null                             # 估算存活峰值超限就 fail-fast
 
 readiness:                                 # 驱动自己的就绪探测（provider 一律不做内部等待）
@@ -172,6 +173,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 | `--estimate` | 打印规模/live 峰值/总请求数后退出，不碰后端 |
 | `--dry-run` | 校验 + 展开计划 + 写 plan.json 后退出，不碰后端 |
 | `--max-live N` | 估算存活峰值 > N 直接拒绝（保护后端） |
+| `--cooldown-sec S` | 每个 trial 回收后、下一个开始前的 calm-down 秒数（覆盖 suite 的 `cooldown_sec`） |
 | `--strict` | 不支持的操作/字段直接失败；默认是跳过并 WARNING |
 | `--verify-stateful` | 把有校验类型的操作默认提到 sample（suite 显式写的优先） |
 | `--dangerous-cleanup-all` | suite 结束后全局清理后端（可能波及别的沙箱，默认关） |

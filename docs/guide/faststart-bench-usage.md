@@ -140,6 +140,7 @@ aenv:
 
 provider: aenv                             # which backend
 isolation: auto                            # auto | process | inprocess
+cooldown_sec: 5                            # calm-down after each trial's teardown (seconds)
 max_live: null                             # fail fast when the estimated live peak exceeds this
 
 readiness:                                 # the DRIVER's readiness probe (providers never poll internally)
@@ -174,6 +175,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b] [--profiles p
 | `--estimate` | print size/live-peak/request total, then exit — no backend calls |
 | `--dry-run` | validate + expand the plan + write plan.json, then exit — no backend calls |
 | `--max-live N` | refuse to run when the estimated live peak exceeds N |
+| `--cooldown-sec S` | calm-down after each trial's teardown, before the next trial (overrides the suite's `cooldown_sec`) |
 | `--strict` | unsupported operations/fields fail the run; the default skips them with a WARNING |
 | `--verify-stateful` | bump verify to `sample` for every operation with a verify check (explicit suite values win) |
 | `--dangerous-cleanup-all` | run the backend's global cleanup after the suite (may touch other sandboxes; off by default) |

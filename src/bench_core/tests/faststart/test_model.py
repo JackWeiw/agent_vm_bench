@@ -60,8 +60,15 @@ def test_snapshot_disposes_its_checkpoint_but_not_the_source() -> None:
     op = OPERATIONS["snapshot"]
     assert op.verb is Verb.SNAPSHOT
     assert op.dispose.value == "delete_snapshot"
-    assert op.default_recycle is True
+    # Products are kept until the batch teardown by default (in-window recycle
+    # would skew the other in-flight measurements).
+    assert op.default_recycle is False
     assert op.usable is False
+
+
+def test_no_operation_recycles_inside_the_timed_window_by_default() -> None:
+    for op in OPERATIONS.values():
+        assert op.default_recycle is False, op.name
 
 
 def test_op_request_slot_sentinel() -> None:

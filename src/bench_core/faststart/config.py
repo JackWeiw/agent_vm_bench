@@ -63,6 +63,10 @@ class SuiteConfig:
     base_config: str | None = None
     isolation: str = "auto"
     max_live: int | None = None
+    # Calm-down after each trial's teardown, before the next trial starts: the
+    # backend needs a quiet period or the reaping churn of the previous batch
+    # skews the next batch's measurements.
+    cooldown_sec: float = 0.0
     path: Path | None = None
     readiness: Readiness = field(default_factory=Readiness)
     timeouts: Timeouts = field(default_factory=Timeouts)
@@ -206,6 +210,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
         base_config=raw.get("base_config"),
         isolation=isolation,
         max_live=raw.get("max_live"),
+        cooldown_sec=float(raw.get("cooldown_sec", 0.0) or 0.0),
         path=Path(path),
         readiness=_readiness(raw.get("readiness") or {}),
         timeouts=Timeouts(
@@ -246,6 +251,8 @@ def validate_suite(suite: SuiteConfig) -> None:
         raise ValueError(f"unknown operations: {sorted(unknown_ops)}")
     if not suite.profiles:
         raise ValueError("suite.profiles must not be empty")
+    if suite.cooldown_sec < 0:
+        raise ValueError("cooldown_sec must be >= 0")
     for name, bodies in suite.operations.items():
         op = OPERATIONS[name]
         for body in bodies:

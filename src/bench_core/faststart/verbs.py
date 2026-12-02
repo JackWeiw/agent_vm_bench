@@ -15,13 +15,17 @@ artifacts writer projects the ledger into ``sandbox-lifetimes.jsonl``.
 """
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
 from bench_core.faststart.model import OpResult, Readiness, Status
+
 from env_provider import CreateProfile, SandboxInstance
+
+logger = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
@@ -167,9 +171,23 @@ class ProviderVerbs:
                 count += 1
                 if result.exit_code == 0:
                     return time.perf_counter() - t0, count, spent
-            except Exception:
+                logger.debug(
+                    "probe %d on %s exited %s: %s",
+                    count,
+                    getattr(inst, "id", "?"),
+                    result.exit_code,
+                    (result.stderr or "").strip()[:160],
+                )
+            except Exception as exc:  # noqa: BLE001 -- probe retries any failure
                 spent += time.perf_counter() - started
                 count += 1
+                logger.debug(
+                    "probe %d on %s raised %s: %s",
+                    count,
+                    getattr(inst, "id", "?"),
+                    type(exc).__name__,
+                    str(exc)[:160],
+                )
             time.sleep(interval)
             interval = min(interval * self.readiness.backoff, self.readiness.interval_max_sec)
 

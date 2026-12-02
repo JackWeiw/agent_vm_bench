@@ -454,9 +454,7 @@ def _build_waves(op: Op, wl: Workload) -> list[list[OpRequest]]:
     # source indices (0..slots-1) so the request targets never overwrite the
     # source's state in the manager's table.
     offset = wl.slots if op.source is not Source.NONE else 0
-    return [
-        [OpRequest(index=i + offset, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]
-    ]
+    return [[OpRequest(index=i + offset, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]]
 
 
 def run_trial(

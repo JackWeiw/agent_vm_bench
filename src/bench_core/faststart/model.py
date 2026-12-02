@@ -119,8 +119,11 @@ class Op:
     # How many times a source slot may serve this operation (None = unbounded;
     # 1 = pause/resume consume their source).
     source_uses: int | None
-    # Default recycle: dispose the product synchronously after the call (overridable
-    # per operation in the suite for the operations that allow it).
+    # Default recycle: dispose the product synchronously after the call.
+    # OFF by default everywhere -- recycling inside the timed window adds
+    # backend load that skews the other in-flight measurements; products are
+    # kept and reaped in the batch teardown instead. A suite may opt back in
+    # with recycle: true for the operations that allow it.
     default_recycle: bool
     hold: Hold
     # Whether the operation has a "usable" caliber (driver probe -> usable_sec).
@@ -136,7 +139,7 @@ OPERATIONS: dict[str, Op] = {
         verb=Verb.CREATE,
         dispose=Dispose.KILL,
         source_uses=None,
-        default_recycle=True,
+        default_recycle=False,
         hold=Hold.NONE,
         usable=True,
         schedule=Schedule.FLAT,
@@ -160,7 +163,7 @@ OPERATIONS: dict[str, Op] = {
         verb=Verb.SNAPSHOT,
         dispose=Dispose.DELETE_SNAPSHOT,
         source_uses=None,
-        default_recycle=True,
+        default_recycle=False,
         hold=Hold.NONE,
         usable=False,
         schedule=Schedule.FLAT,
@@ -172,7 +175,7 @@ OPERATIONS: dict[str, Op] = {
         verb=Verb.RESTORE,
         dispose=Dispose.KILL,
         source_uses=None,
-        default_recycle=True,
+        default_recycle=False,
         hold=Hold.NONE,
         usable=True,
         schedule=Schedule.FLAT,
@@ -196,7 +199,7 @@ OPERATIONS: dict[str, Op] = {
         verb=Verb.CLONE,
         dispose=Dispose.KILL,
         source_uses=None,
-        default_recycle=True,
+        default_recycle=False,
         hold=Hold.NONE,
         usable=True,
         schedule=Schedule.FLAT,

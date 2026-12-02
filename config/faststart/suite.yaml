@@ -10,6 +10,8 @@
 
 provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b
 isolation: auto           # auto = fake/docker 进程内，其余每 trial 子进程（卡死可杀）
+cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前的 calm-down 秒数
+                          # （回收抖动会影响下一批测量；--cooldown-sec 可覆盖）
 
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
@@ -91,6 +93,9 @@ verification:
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。
 # --operations create,restore 过滤；--concurrency 1,10 过滤并发点。
+# recycle 默认关：产物留到本批计时窗口结束后统一 teardown，避免回收负载
+#   干扰同批其他请求的测量（live 峰值 ≈ requests）。需要逐请求回收可显式
+#   `recycle: true`（仅 create/multi_image/snapshot/restore/clone 允许）。
 
 operations:
   # 创建：并发梯度 × 请求量

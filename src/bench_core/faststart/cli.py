@@ -49,6 +49,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="fail on unsupported operations / profile fields")
     p.add_argument("--estimate", action="store_true", help="print plan size / live peak / requests; no provider calls")
     p.add_argument("--max-live", type=int, default=None, help="fail when the estimated live peak exceeds N")
+    p.add_argument(
+        "--cooldown-sec", type=float, default=None, help="calm-down between trials (overrides the suite's cooldown_sec)"
+    )
     p.add_argument("--dry-run", action="store_true", help="validate + plan + preflight only; no provider calls")
     p.add_argument("--run-trial", help="INTERNAL: run one resolved trial JSON as a child process")
     p.add_argument("--no-vm-monitor", action="store_true", help="reserved for the P5 host-monitor bracket")
@@ -84,9 +87,7 @@ def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
     lines = ["=" * 70, "faststart-bench plan (dry-run)", "=" * 70]
     lines.append(f"provider: {suite.provider}   trials: {len(plan)}   estimate: {estimate}")
     lines.append("")
-    lines.append(
-        f"{'operation':12} {'profile':8} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}"
-    )
+    lines.append(f"{'operation':12} {'profile':8} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}")
     from bench_core.faststart.config import op_body
 
     for trial in plan:
@@ -115,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         suite.isolation = args.isolation
     if args.max_live is not None:
         suite.max_live = args.max_live
+    if args.cooldown_sec is not None:
+        suite.cooldown_sec = args.cooldown_sec
     if args.verify_stateful:
         for name, bodies in suite.operations.items():
             if OPERATIONS[name].verify_check.value != "none":

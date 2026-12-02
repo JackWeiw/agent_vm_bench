@@ -343,3 +343,44 @@ def test_aenv_go_template_override_in_its_own_block(tmp_path):
     )
     suite = load_suite(suite_yaml)
     assert suite.profiles["default"].template == "go-tpl"
+
+
+def test_cooldown_between_trials(tmp_path, monkeypatch):
+    """Each trial is followed by a calm-down (recycle churn of the previous
+    batch must not skew the next measurement); the duration is configurable
+    via cooldown_sec and --cooldown-sec."""
+    import time as _time
+
+    from bench_core.faststart.cli import main
+
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "provider: fake\n"
+        "cooldown_sec: 0.05\n"
+        "profiles: {s1: {template: t1}}\n"
+        "operations:\n  create: {concurrency: [1, 2], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out-cd"
+    t0 = _time.perf_counter()
+    rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
+    elapsed = _time.perf_counter() - t0
+    assert rc == 0
+    # 2 trials -> exactly one inter-trial cooldown (not after the last).
+    assert elapsed >= 0.05
+    assert elapsed < 0.05 + 5.0
+
+
+def test_cooldown_sec_must_be_non_negative(tmp_path):
+    import pytest
+
+    from bench_core.faststart.config import load_suite, validate_suite
+
+    suite_yaml = tmp_path / "suite.yaml"
+    suite_yaml.write_text(
+        "provider: fake\ncooldown_sec: -1\nprofiles: {s1: {template: t1}}\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cooldown_sec"):
+        validate_suite(load_suite(suite_yaml))

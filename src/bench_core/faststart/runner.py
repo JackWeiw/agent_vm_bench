@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -63,7 +64,16 @@ def _estimate(suite, plan: list[Trial]) -> dict:
 
 def _print_plan_table(suite, plan: list[Trial]) -> None:
     """Human-readable plan table for --dry-run / --estimate (one row per trial)."""
-    logger.info("%-12s %-8s %-6s %-6s %-9s %-11s %-7s", "operation", "profile", "conc", "slots", "requests", "iterations", "repeat")
+    logger.info(
+        "%-12s %-8s %-6s %-6s %-9s %-11s %-7s",
+        "operation",
+        "profile",
+        "conc",
+        "slots",
+        "requests",
+        "iterations",
+        "repeat",
+    )
     for trial in plan:
         body = op_body(suite, trial)
         logger.info(
@@ -135,7 +145,9 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
         )
         try:
             if trial.isolation is Isolation.PROCESS:
-                summary = _run_trial_subprocess(suite, trial, trial_dir, run_id, trial_id)
+                summary = _run_trial_subprocess(
+                    suite, trial, trial_dir, run_id, trial_id, log_level=getattr(args, "log_level", "info")
+                )
             else:
                 summary = _run_trial_inprocess(suite, trial, trial_dir, run_id, trial_id)
         except Exception as exc:  # noqa: BLE001 -- one broken trial must not lose the run's summaries
@@ -177,6 +189,12 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
                     row["concurrency"] = trial.concurrency
                     row["repeat"] = trial.repeat
                     sandbox_rows.append(row)
+        # Calm-down between trials: the batch teardown (whole-run products are
+        # reaped there) needs to settle before the next measurement starts.
+        cooldown = float(getattr(suite, "cooldown_sec", 0.0) or 0.0)
+        if cooldown > 0 and index < len(plan):
+            logger.info("cooldown %.1fs after %s before the next trial", cooldown, trial_id)
+            time.sleep(cooldown)
     # The run-root overall summary: one flat row per trial with every caliber.
     write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
     _write_summary_csv(out / "summary.csv", summaries, trial_dirs)
@@ -234,7 +252,9 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
     }
 
 
-def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, trial_id: str) -> dict:
+def _run_trial_subprocess(
+    suite, trial: Trial, trial_dir: Path, run_id: str, trial_id: str, *, log_level: str = "info"
+) -> dict:
     trial_dir.mkdir(parents=True, exist_ok=True)
     payload = _trial_payload(suite, trial, run_id, trial_id)
     # IPC only: the resolved trial is handed to the child through a temp file
@@ -242,7 +262,15 @@ def _run_trial_subprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tri
     # records every trial's resolved fields).
     trial_file = trial_dir / ".trial.json"
     _atomic_write_text(trial_file, json.dumps(payload, indent=2) + "\n")
-    cmd = [sys.executable, "-m", "bench_core.faststart.cli", "--run-trial", str(trial_file)]
+    cmd = [
+        sys.executable,
+        "-m",
+        "bench_core.faststart.cli",
+        "--run-trial",
+        str(trial_file),
+        "--log-level",
+        log_level,
+    ]
     # PYTHONPATH guards against a site-installed bench_core shadowing this
     # checkout's tree (the child must run THIS code, not another checkout's).
     env = dict(os.environ)
