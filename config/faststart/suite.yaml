@@ -124,14 +124,15 @@ operations:
       concurrency: 2                # 波内最多 2 个在飞；波 0 冷、后续波热，全部活到 teardown
 
   snapshot:                  # 给运行中的沙箱打检查点（CheckpointCapable）
-    concurrency: [1]         # 并发梯度
+    concurrency: [2]         # 并发梯度；slots 默认=concurrency → prepare 先建 2 个源，再 2 路并行打快照
+    slots: 2                 # 源沙箱数（prepare 阶段创建，不计入计时窗口）
     iterations: 1            # 每请求重复次数；不给 requests 时请求数 = slots × iterations
     repeats: 1               # 整个 trial 重复次数（结果并列输出）
     verify: none             # none|sample|all：sample/all 开启 marker 校验（额外负载）
 
   restore:                   # 从检查点新起沙箱（CheckpointCapable）
-    concurrency: [1]
-    requests: [2]
+    concurrency: [2]         # 2 路并行恢复；shared 模式下 slots 默认=concurrency（准备 2 个源快照）
+    requests: [4]
     restore_source: shared   # shared=多请求共享同一快照并发恢复；independent=各自快照
     verify: none             # 校验 restore 出来的沙箱里 marker 是否带回
 
@@ -139,8 +140,9 @@ operations:
     concurrency: [1]
 
   clone:                     # fork 运行中的沙箱成新沙箱（CloneCapable）
-    concurrency: [1]
-    requests: [2]
+    concurrency: [2]         # 2 路并行 fork（AENV 同一源不允许并发 fork，所以要 2 个源）
+    slots: 2                 # prepare 先建 2 个源沙箱，每个源串行 fork，源间并行
+    requests: [4]
     verify: none
 
   pause:                     # 挂起沙箱（LifecycleCapable）
