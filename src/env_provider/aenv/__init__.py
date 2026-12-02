@@ -549,9 +549,7 @@ class AenvProvider(E2BProvider):
 
         mgr._slot_templates[index] = mgr._slot_templates.get(inst.index)
         if probe_ready:
-            ready = mgr._ready_checker().check(
-                state.sandbox_obj, self._kernel_config.workflow_type, f"Clone{index}"
-            )
+            ready = mgr._ready_checker().check(state.sandbox_obj, self._kernel_config.workflow_type, f"Clone{index}")
             mgr._apply_ready(state, ready, create_elapsed=state.creation_metrics.create_elapsed)
         return self._to_instance(state)
 

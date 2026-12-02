@@ -163,8 +163,15 @@ def test_manager_create_single_forwards_snapshot_id_and_none_image():
     mgr.config = type(
         "C",
         (),
-        {"template": "tpl", "sandbox_group": "g1", "resource": {"cpu": "1"},
-         "create_timeout": 10, "sandbox_ttl": 10, "skip_health_check": False, "ready_timeout": 10},
+        {
+            "template": "tpl",
+            "sandbox_group": "g1",
+            "resource": {"cpu": "1"},
+            "create_timeout": 10,
+            "sandbox_ttl": 10,
+            "skip_health_check": False,
+            "ready_timeout": 10,
+        },
     )()
     mgr._connection = lambda: None  # type: ignore[method-assign]
 
