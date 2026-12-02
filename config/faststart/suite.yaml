@@ -14,7 +14,7 @@ isolation: auto           # auto = fake/docker 进程内，其余每 trial 子�
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
 aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
-  template: "openclaw-coding-python-v1"  # 换成你部署的模板名或快照 ID   # 本部署模板（快照 ID，服务器上 build 一次生成）
+  template: "openclaw-coding-python-v1"  # 换成你部署的模板名或快照 ID
   create_timeout: 86400   # 服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"
   env:
@@ -76,17 +76,17 @@ verification:
   samples: 3              # sample 模式抽查条数
   strict: true            # 校验失败 → trial 无效
 
-# ══════════════════ profiles ══════════════════
-# 可选：省略时从所选 provider 块的 template/image 派生一个默认 profile。
-# 多模板写多行（--profiles 过滤）；100 个模板用 profiles_from 展开一行搞定：
+# ══════════════════ profiles（可选）══════════════════
+# 省略时自动从所选 provider 块的 template/image 派生一个默认 profile——
+# 单模板场景不用写。需要多规格档位时才展开（--profiles 过滤）：
+# profiles:
+#   s1: {template: "openclaw-coding-python-v1"}
+# 100 个模板用 profiles_from 一行搞定（field: template|image 按后端选）：
 #   profiles_from:
 #     pattern: "registry.local/img-{i:03d}:latest"
 #     count: 100
 #     label_prefix: img
-
-profiles:
-  # template 换成你部署的模板名或快照 ID
-  s1: {template: "openclaw-coding-python-v1"}
+#     field: image
 
 # ══════════════════ 操作（8 个，按需启用）══════════════════
 # concurrency/requests 支持列表 → plan 按叉积展开（grid: product）或 zip 按位配对。

@@ -11,11 +11,11 @@ How it relates to the repo's other two workloads: `bench-core` runs task streams
 ```bash
 cd /tmp/faststart-bench-wt        # the branch's worktree (or any checkout of it)
 
-# 1. Inspect the plan: no provider is constructed, no backend is touched
+# 1. Fake smoke: no backend or credentials needed, seconds, all 8 operations
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite.yaml --dry-run
+  --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# 2. Run against the real backend (local AENV server, 4 trials, ~15 seconds)
+# 2. Real backend (local AENV server, 4 trials, ~15 seconds; add --dry-run to preview)
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/suite.yaml --output-root results/fs-aenv
 
@@ -190,30 +190,30 @@ results/<run>/
   summary.csv         <- THE overall summary: one flat row per trial (all calibers)
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
-  plan.json             ← 计划（dry-run 也写这张表 + 能力矩阵在 report.txt）
+  plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
   <operation>/<profile>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
     summary.json       <- this batch summary (flat: op_sec_min/p50/.../max)
     sandboxes.csv      <- this batch per-sandbox startup times
     ops.jsonl          <- the single source of truth: one row per timed call
     driver.log         <- child stdout/stderr (process-isolated trials only)
 
-
-
-
+Which table for which question:
 
 - "**What is the p99**" -> `summary.csv`: `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
 - "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`.
 
+### The sandbox ledger (per-sandbox execution times)
 
-    summary.json                 ← this batch's flat summary
-```
-
-Which table for which question:
-
-- "**What happened to THIS sandbox**" → `sandboxes.csv`: `create_sec` (the creation API call), `usable_sec` (creation → first probe success), `alive_sec` (creation → kill, total lifetime), `created_at/killed_at`, `image/wave/cold_warm`, `kill_status` (`ok`/`error`/`open` — `open` means teardown could not kill it; look at those).
-- "**What is the p99**" → `summary.csv`: `op_sec_p99 etc. columns.
-- "**Drill into one call**" → take the `sandbox_id` into `the batch's `ops.jsonl`.
+`sandboxes.csv` is a first-class artifact, not a footnote: every sandbox
+the run created gets one row with its full execution window --
+`sandbox_id`, `origin` (prepare/request/verify), `created_at`/`killed_at`,
+`alive_sec` (creation -> kill), plus the creating call's `create_sec` /
+`usable_sec` and `kill_status` (`ok` / `error` / `open`). Sandboxes teardown
+could not kill still appear with `kill_status=open`, so a leaked sandbox is
+visible instead of vanishing. The run-root table is filterable by
+`operation` / `profile` / `concurrency` / `repeat`; each batch also keeps its
+own copy.
 
 Timing calibers (never mixed): `api_sec` = the bare provider call (the summary column is `op_sec_*`); `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.
 

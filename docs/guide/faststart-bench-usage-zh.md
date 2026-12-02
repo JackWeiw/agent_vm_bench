@@ -11,11 +11,11 @@
 ```bash
 cd /tmp/faststart-bench-wt        # 分支所在工作树（或任意检出本分支的目录）
 
-# ① 看计划：不构造 provider、不连后端、不建任何资源
+# ① fake 冒烟：无需任何后端/凭证，秒级，8 个操作全跑（先确认工具链）
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite.yaml --dry-run
+  --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# ② 跑真实后端（本机 AENV 服务，4 个 trial，约 15 秒）
+# ② 真实后端（本机 AENV 服务，4 个 trial，约 15 秒；先加 --dry-run 看计划）
 PYTHONPATH=src python3 -m bench_core.faststart.cli \
   --suite config/faststart/suite.yaml --output-root results/fs-aenv
 
@@ -204,6 +204,10 @@ results/<run>/                          ← run 根（整体）
 - "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。
 - "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
 - **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
+
+### 沙箱台账（每个沙箱的执行时间，一等产物）
+
+`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与 `kill_status`（`ok`/`error`/`open`）。teardown 没能杀掉的沙箱以 `kill_status=open` 保留在表里——泄漏可见，不会消失。run 根的总表可按 `operation`/`profile`/`concurrency`/`repeat` 过滤；每个批次目录也保留自己那份。
 
 计时口径（互不掺水）：`api_sec`=provider 调用本身（summary 列名 `op_sec_*`）；`usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入成功率但不进时延分布。
 

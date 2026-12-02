@@ -65,6 +65,20 @@ def _int_list(value: str | None) -> list[int] | None:
     return [int(v) for v in vals] if vals else None
 
 
+def _plan_json(plan) -> str:
+    """plan.json body: dataclasses.asdict recurses into Timeouts/Readiness/
+    Verification; enums serialize to their values (stable schema)."""
+    import dataclasses
+    from enum import Enum
+
+    def _default(obj):
+        if isinstance(obj, Enum):
+            return obj.value
+        return str(obj)
+
+    return json.dumps([dataclasses.asdict(trial) for trial in plan], indent=2, default=_default)
+
+
 def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
     """The dry-run/estimate report: plan table + estimate + capability matrix."""
     lines = ["=" * 70, "faststart-bench plan (dry-run)", "=" * 70]
@@ -142,8 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     # Preflight AFTER the skip filter: a restore preflight failure must not
     # hard-fail a run whose restore trials were going to be skipped anyway.
     _preflight_semantics(suite, plan, provider_cls)
-    # plan.json reflects what will actually run (post-filter).
-    _atomic_write_text(out / "plan.json", json.dumps([t.__dict__ for t in plan], indent=2, default=str) + "\n")
+    # plan.json reflects what will actually run (post-filter). asdict +
+    # an explicit enum encoder keeps the schema stable (a bare __dict__
+    # dumps would stringify nested dataclasses through default=str).
+    _atomic_write_text(out / "plan.json", _plan_json(plan) + "\n")
     if args.estimate or args.dry_run:
         runner._print_plan_table(suite, plan)
         logger.info("estimate: %s", estimate)
