@@ -462,10 +462,13 @@ def _maybe_relax_recycle_for_verification(op: Op, wl: Workload, verification: Ve
 
 
 def _build_waves(op: Op, wl: Workload) -> list[list[OpRequest]]:
-    """The dispatch schedule: one flat wave, or multi_image's serial cold/warm waves."""
-    from bench_core.faststart.model import image_waves
+    """The dispatch schedule: one flat wave, multi_image's serial cold/warm
+    waves, or multi_image's concurrency-driven flat queue."""
+    from bench_core.faststart.model import flat_image_requests, image_waves
 
     if op.schedule is Schedule.IMAGE_WAVES and wl.images:
+        if wl.flat:
+            return [flat_image_requests(list(wl.images), wl.replicas)]
         return image_waves(list(wl.images), wl.replicas, wl.concurrency)
     # For source-based operations, offset request indices past the prepare
     # source indices (0..slots-1) so the request targets never overwrite the

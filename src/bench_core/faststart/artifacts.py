@@ -230,7 +230,7 @@ def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
                 "image": creating.image if creating is not None else None,
                 "replica": creating.replica if creating is not None else None,
                 "wave": wave,
-                "cold_warm": ("cold" if wave == 0 else "warm") if wave is not None else "",
+                "cold_warm": ("cold" if wave == 0 else "warm") if wave is not None and wave >= 0 else "",
                 "created_at": entry.get("created_at"),
                 "killed_at": entry.get("killed_at"),
                 "alive_sec": entry.get("alive_sec"),

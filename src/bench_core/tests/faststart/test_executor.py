@@ -370,3 +370,16 @@ def test_clone_queues_per_source_instead_of_racing():
     assert result.succeeded == 8
     assert result.failed == 0
     assert p.max_parallel_per_source == 1
+
+
+def test_multi_image_flat_dispatches_everything_in_one_queue():
+    """schedule: flat drops the cold/warm waves: images x replicas requests all
+    go through one concurrency-bounded pump (wave = -1 marks flat dispatch)."""
+    p = FakeProvider()
+    verbs = _verbs(p, operation="multi_image")
+    wl = Workload(concurrency=2, requests=4, images=("img-a", "img-b"), replicas=2, flat=True)
+    result = run_trial(OPERATIONS["multi_image"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification())
+    assert result.succeeded == 4
+    assert {r.wave for r in result.results} == {-1}
+    assert {r.image for r in result.results} == {"img-a", "img-b"}
+    assert len(verbs.lifetimes()) == 4

@@ -51,6 +51,7 @@ _ALLOWED_BODY_KEYS = {
     "image_pattern",
     "image_count",
     "replicas",
+    "schedule",
 }
 # Operations whose product may be recycled synchronously (the table's
 # default_recycle may be overridden only here).
@@ -228,7 +229,11 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
     _only({"multi_image"}, "image_pattern")
     _only({"multi_image"}, "image_count")
     _only({"multi_image"}, "replicas")
+    _only({"multi_image"}, "schedule")
     _only(_RECYCLABLE_OPERATIONS, "recycle")
+
+    if body.get("schedule") not in (None, "waves", "flat"):
+        raise ValueError(f"{name}: schedule must be waves|flat (multi_image only)")
 
     if body.get("verify") is not None:
         if op.verify_check.value == "none":
@@ -437,6 +442,7 @@ def workload_for(suite: SuiteConfig, trial: Trial) -> Workload:
         verify=trial.verification.mode,
         images=images,
         replicas=trial.replicas,
+        flat=bool(body.get("schedule") == "flat") if trial.operation == "multi_image" else False,
     )
 
 

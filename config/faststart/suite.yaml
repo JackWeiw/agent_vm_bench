@@ -121,15 +121,19 @@ operations:
     # 列表 = 多个镜像组；每组可再配 replicas / concurrency 列表。
     # replicas 和 concurrency 一样支持列表，配对方式由 grid 决定：
     #   grid: product（默认）= 全叉积；grid: zip = 按位配对（两列表等长）。
-    # 每个 (组 × 并发 × replicas) 组合是一个 trial，全部按顺序依次执行
-    #   （波内最多 concurrency 个在飞，波与波串行：波 0 冷、后续波热）。
+    # 每个 (组 × 并发 × replicas) 组合是一个 trial，全部按顺序依次执行。
+    # schedule: flat = 不分冷/热波：镜像数 × replicas 个沙箱全部按 concurrency
+    #   并发出队（就是"按并发数拉起，总共 replicas×镜像数"）；
+    #   schedule: waves（默认）= 波 0 冷、后续波热，波间串行。
     - image_list_file: images.txt   # 第 1 组：模板名与快照 ID 各一行（同一模板，见 images.txt）
       replicas: [1, 2]              # 每镜像副本数（列表 → 参与网格）
-      concurrency: [1, 2]           # 波内在飞上限
+      concurrency: [1, 2]           # 同时在飞上限
       grid: zip                     # 按位配对 → (1,1) (2,2) 共 2 个 trial；改 product 则 4 个
-    - image_list_file: images.txt   # 第 2 组：更大副本量，对比冷/热填充差异
+      schedule: flat
+    - image_list_file: images.txt   # 第 2 组：更大副本量
       replicas: [4]
       concurrency: [2]
+      schedule: flat
 
   snapshot:                  # 给运行中的沙箱打检查点（CheckpointCapable）
     concurrency: [2]         # 并发梯度；slots 默认=concurrency → prepare 先建 2 个源，再 2 路并行打快照

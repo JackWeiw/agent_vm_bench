@@ -297,6 +297,18 @@ def image_waves(images: list[str], replicas: int, concurrency: int) -> list[list
     ]
 
 
+def flat_image_requests(images: list[str], replicas: int) -> list[OpRequest]:
+    """multi_image's concurrency-driven schedule: every image x replicas request
+    goes through ONE bounded pump (``concurrency`` in flight at a time), with no
+    serial cold/warm waves. ``index`` stays globally unique; ``wave = -1`` marks
+    flat dispatch, where cold/warm does not apply.
+    """
+    n = len(images)
+    return [
+        OpRequest(index=i, image=images[i % n], replica=i // n, wave=-1, batch_in_wave=0) for i in range(n * replicas)
+    ]
+
+
 @dataclass(frozen=True)
 class OpRequest:
     """One timed request.
@@ -337,6 +349,9 @@ class Workload:
     verify: str = "none"  # none | sample | all
     images: tuple[str, ...] = ()
     replicas: int = 1
+    # multi_image only: True = dispatch every image x replicas request through
+    # ONE bounded pump (concurrency-driven, no cold/warm waves).
+    flat: bool = False
 
 
 @dataclass(frozen=True)

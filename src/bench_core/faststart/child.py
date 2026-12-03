@@ -96,6 +96,7 @@ def run_single(path: Path) -> int:
         verify=trial.verification.mode,
         images=tuple(raw.get("images", ())),
         replicas=int(raw.get("replicas", 1)),
+        flat=bool(raw.get("flat", False)),
     )
     result = run_trial(
         OPERATIONS[trial.operation], workload, verbs, trial.timeouts, trial.readiness, trial.verification

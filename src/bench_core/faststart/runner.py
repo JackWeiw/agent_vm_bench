@@ -236,6 +236,7 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "restore_source": body.get("restore_source", "shared"),
         "images": list(workload_for(suite, trial).images),
         "replicas": trial.replicas,
+        "flat": workload_for(suite, trial).flat,
     }
 
 

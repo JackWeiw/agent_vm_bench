@@ -102,12 +102,15 @@ operations:
   #   the remaining replicas (warm = cached); waves are serial and at most
   #   `concurrency` requests are in flight at any moment; every sandbox stays
   #   alive until teardown (recycle defaults off) -> live peak = images x replicas.
+  #   schedule: flat drops the waves: all images x replicas requests go through
+  #   ONE concurrency-bounded queue (the "launch according to concurrency" shape).
   multi_image:
     - image_list_file: images.txt         # one image per line; or image_pattern+image_count
       replicas: [8, 16]                   # replicas may be a list too
       concurrency: [80, 160]
       grid: product                       # product (full cross) or zip (elementwise);
                                           #   grid pairs concurrency with replicas here
+      schedule: flat                      # flat | waves (default waves)
   # worked example: 2 images x 2 replicas, concurrency 2 -> 4 sandboxes total;
   #   wave 0 starts 2 in flight (img-a + img-b, cold); once wave 0 completes,
   #   wave 1 starts the other 2 (warm); never more than 2 in flight.

@@ -281,3 +281,44 @@ def test_multi_image_pairs_concurrency_with_replicas_via_grid(tmp_path):
     validate_suite(suite)
     plan = expand_plan(suite)
     assert [(t.concurrency, t.replicas) for t in plan] == [(2, 1), (2, 3), (4, 1), (4, 3)]
+
+
+def test_multi_image_schedule_flat_reaches_the_workload(tmp_path):
+    images = tmp_path / "images.txt"
+    images.write_text("img-a\nimg-b\n", encoding="utf-8")
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        """
+provider: fake
+fake: {template: t1}
+operations:
+  multi_image:
+    - image_list_file: images.txt
+      replicas: 2
+      concurrency: 2
+      schedule: flat
+""",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    validate_suite(suite)
+    wl = workload_for(suite, expand_plan(suite)[0])
+    assert wl.flat is True
+    assert wl.replicas == 2
+    assert wl.images == ("img-a", "img-b")
+
+
+def test_schedule_is_multi_image_only(tmp_path):
+    path = tmp_path / "bad.yaml"
+    path.write_text(
+        """
+provider: fake
+fake: {template: t1}
+operations:
+  create: {concurrency: [1], requests: [1], schedule: flat}
+""",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    with pytest.raises(ValueError, match="schedule"):
+        validate_suite(suite)

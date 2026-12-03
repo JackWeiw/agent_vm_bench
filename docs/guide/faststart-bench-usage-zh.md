@@ -100,12 +100,15 @@ operations:
   # 第 0 波每个镜像起 1 个（cold=首次拉取解压），第 1..R-1 波每波补一批
   # （warm=走缓存）。波与波串行，**同一时刻在飞的最多 concurrency 个**，
   # 所有沙箱都活到 teardown 一起回收（recycle 默认关）→ live 峰值 = 镜像数 × replicas。
+  # schedule: flat 则不分冷热波：镜像数 × replicas 个请求全部走同一个
+  # concurrency 受限队列（"按并发数拉起"的形态）。
   multi_image:
     - image_list_file: images.txt         # 一行一个镜像；或用 image_pattern+image_count
       replicas: [8, 16]                   # replicas 也可以是列表
       concurrency: [80, 160]
       grid: product                       # product（全叉积）或 zip（按位配对）；
                                           #   这里 grid 把 concurrency 与 replicas 配对
+      schedule: flat                      # flat | waves（默认 waves）
   # 例：2 镜像 × 2 副本、concurrency 2 → 共 4 个沙箱；
   #   波 0 同时起 2 个（img-a/img-b 各 1，cold），波 0 全部完成后
   #   波 1 再起 2 个（warm），任意时刻在飞 ≤ 2。
