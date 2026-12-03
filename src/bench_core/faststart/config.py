@@ -79,6 +79,9 @@ class SuiteConfig:
     # What create-style operations boot: derived from the selected provider
     # block's template/image. multi_image overrides it per request.
     boot: CreateProfile = field(default_factory=CreateProfile)
+    # Optional compact template axis: several templates x the operations
+    # (Cartesian product). multi_image uses its own image list instead.
+    templates: list[str] = field(default_factory=list)
     # operation -> list of bodies (a YAML mapping normalizes to a one-item list).
     operations: dict[str, list[dict]] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
@@ -122,6 +125,10 @@ def _boot_spec(raw: dict, provider: str) -> CreateProfile:
     resources = block.get("resource") or block.get("resources")
     if not template and not image:
         operations = set(raw.get("operations") or {})
+        if raw.get("templates"):
+            # a template axis supplies the boot template per trial; the
+            # provider block itself needs no default.
+            return CreateProfile(label="default", resources=resources)
         if operations and operations <= {"multi_image"}:
             # multi_image is driven by its image list: every request overrides
             # the boot spec with its wave's image, so no template is needed.
@@ -157,6 +164,10 @@ def load_suite(path: str | Path) -> SuiteConfig:
         raise ValueError(f"isolation must be auto|process|inprocess, got {isolation!r}")
     t = raw.get("timeouts") or {}
     v = raw.get("verification") or {}
+    templates_raw = raw.get("templates")
+    templates = _one_or_list(templates_raw)
+    if any(not isinstance(item, str) or not item.strip() for item in templates):
+        raise ValueError("templates must be a list of non-empty template names")
     default_mode = v.get("default_mode", "none")
     if default_mode not in _VERIFY_VALUES:
         # A typo like "sampl" would otherwise silently enable verification and,
@@ -183,6 +194,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
             strict=bool(v.get("strict", True)),
         ),
         boot=_boot_spec(raw, raw.get("provider", "fake")),
+        templates=[str(item).strip() for item in templates],
         operations=operations,
         raw=raw,
     )
@@ -376,6 +388,10 @@ def expand_plan(
                 pairs = list(zip(concs, reqs))
             else:
                 pairs = [(conc, req) for conc in concs for req in reqs]
+            # Optional template axis: several boot templates x the rest.
+            template_axis: list[tuple[int, str | None]] = (
+                list(enumerate(suite.templates)) if suite.templates else [(-1, None)]
+            )
             for conc, req_value in pairs:
                 if conc_filter and conc not in conc_filter:
                     continue
@@ -394,25 +410,28 @@ def expand_plan(
                         )
                     slots = requests
                 repeat_count = int(repeats if repeats is not None else body.get("repeats", 1))
-                for repeat in range(repeat_count):
-                    plan.append(
-                        Trial(
-                            operation=name,
-                            concurrency=conc,
-                            slots=slots,
-                            requests=requests,
-                            repeat=repeat,
-                            isolation=resolve_isolation(suite.provider, suite.isolation),
-                            timeouts=suite.timeouts,
-                            readiness=suite.readiness,
-                            verification=Verification(
-                                mode=body.get("verify") or suite.verification.mode,
-                                samples=suite.verification.samples,
-                                strict=suite.verification.strict,
-                            ),
-                            body_index=body_index,
+                for template_index, template in template_axis:
+                    for repeat in range(repeat_count):
+                        plan.append(
+                            Trial(
+                                operation=name,
+                                concurrency=conc,
+                                slots=slots,
+                                requests=requests,
+                                repeat=repeat,
+                                template=template,
+                                template_index=template_index,
+                                isolation=resolve_isolation(suite.provider, suite.isolation),
+                                timeouts=suite.timeouts,
+                                readiness=suite.readiness,
+                                verification=Verification(
+                                    mode=body.get("verify") or suite.verification.mode,
+                                    samples=suite.verification.samples,
+                                    strict=suite.verification.strict,
+                                ),
+                                body_index=body_index,
+                            )
                         )
-                    )
     return plan
 
 

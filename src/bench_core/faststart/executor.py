@@ -83,6 +83,9 @@ class SourcePool:
     sources: list[SourceSlot] = field(default_factory=list)
     targets: list[object] = field(default_factory=list)
     checkpoints: list[str] = field(default_factory=list)
+    # True when teardown gave up with kill workers still running: their result
+    # is unknown, so the ledger must say "abandoned", not "open".
+    abandoned: bool = False
 
     def __post_init__(self) -> None:
         self.sources = [SourceSlot(i) for i in range(self.slots)]
@@ -129,6 +132,25 @@ class SourcePool:
                     future.result()
             except TimeoutError:
                 errors.append(f"target teardown exceeded {timeout_sec}s; abandoning the rest")
+                # Short grace: some "hung" kills finish right after the
+                # deadline. Wait a bounded moment so a kill that DOES complete
+                # is recorded as a real kill instead of a phantom "abandoned".
+                grace = min(5.0, max(1.0, timeout_sec * 0.05))
+                grace_deadline = time.monotonic() + grace
+                for future in futures:
+                    if future.done():
+                        continue
+                    remaining = grace_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        future.result(timeout=remaining)
+                    except TimeoutError:
+                        break
+                    except Exception:  # noqa: BLE001 -- _kill already collected it
+                        pass
+                if any(not future.done() for future in futures):
+                    self.abandoned = True
             finally:
                 pool.shutdown(wait=False)
         for ref in reversed(self.checkpoints):
@@ -204,10 +226,20 @@ def _invoke(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: So
 
 
 def _classify_error(exc: Exception) -> Status:
-    if isinstance(exc, TimeoutError):
+    name = type(exc).__name__.lower()
+    text = f"{name}: {exc}".lower()
+    # Timeout-like first: SDK deadline/HTTP timeout exceptions are often named
+    # ReadTimeout/ConnectTimeout and also carry "timeout" in the text, so the
+    # transport check below would otherwise swallow them.
+    if (
+        isinstance(exc, TimeoutError)
+        or "timeout" in name
+        or "timeout" in text
+        or "timed out" in text
+        or "deadline" in text
+    ):
         return Status.TIMEOUT
-    text = f"{type(exc).__name__}: {exc}".lower()
-    if "connect" in text or "timeout" in text or "timed out" in text:
+    if "connect" in text or "transport" in text or "unreachable" in text or "network" in text:
         return Status.TRANSPORT
     if "quota" in text or "rate limit" in text or "403" in text or "429" in text:
         return Status.QUOTA
@@ -526,7 +558,7 @@ def run_trial(
         result.teardown_sec = time.perf_counter() - teardown_started
         # Sandboxes teardown could not kill (abandoned on timeout) still get a
         # ledger record -- the every-sandbox-accounted-for guarantee.
-        verbs.flush_open_lifetimes()
+        verbs.flush_open_lifetimes("abandoned" if pool.abandoned else "open")
     if teardown_errors:
         logger.warning("teardown left %d error(s): %s", len(teardown_errors), "; ".join(teardown_errors[:3]))
     result.attempted = len(result.results)

@@ -417,6 +417,10 @@ class Trial:
     # multi_image only: replicas per image for THIS trial (the body may list
     # several replicas values, paired with concurrency via grid).
     replicas: int = 1
+    # Optional template axis: when the suite lists several templates, each
+    # trial pins one; index is its position in that list (-1 = no axis).
+    template: str | None = None
+    template_index: int = -1
 
 
 @dataclass

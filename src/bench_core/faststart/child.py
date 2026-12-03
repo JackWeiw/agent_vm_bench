@@ -108,6 +108,7 @@ def run_single(path: Path) -> int:
         trial.requests,
         trial.repeat,
         result,
+        template=raw.get("template"),
         lifetimes=verbs.sandbox_lifetimes,
         verify_mode=trial.verification.mode,
     )

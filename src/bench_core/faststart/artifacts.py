@@ -21,23 +21,55 @@ from bench_core.utils import _atomic_write_text, calc_percentiles
 
 # Percentile keys every caliber carries (calc_percentiles order).
 _STAT_KEYS = ("min", "p50", "p90", "p95", "p99", "avg", "max")
-# (column prefix, summary dict key) for the timing calibers. ``op_sec`` is the
+# (column prefix, summary dict key) for the timing calibers. ``api`` is the
 # OPERATION's own API call time -- for a create trial it is the creation call,
 # for a snapshot trial the snapshot call, and so on for every operation.
+# Column names carry no unit; every duration is in seconds.
 _CALIBERS = (
-    ("op_sec", "api_sec"),  # the operation's own API call (create/snapshot/restore/clone/pause/resume)
-    ("usable_sec", "usable_sec"),  # creation -> first probe success (total boot time)
-    ("alive_sec", "sandbox_alive_sec"),  # creation -> kill (the sandbox's total execution time)
-    ("dispose_sec", "dispose_sec"),  # per-call recycle teardown (delete/kill after the timed window)
+    ("api", "api_sec"),  # the operation's own API call (create/snapshot/restore/clone/pause/resume)
+    ("usable", "usable_sec"),  # creation -> first probe success (total boot time)
+    ("alive", "sandbox_alive_sec"),  # creation -> kill (the sandbox's total execution time)
+    ("dispose", "dispose_sec"),  # per-call recycle teardown (delete/kill after the timed window)
+)
+# The ONE summary schema: flat rows (summary.json), the run-root summary.csv and
+# the incremental rewrites all use this order. Identity first, then every
+# caliber's percentiles, then the test-window totals, counts/validity/metadata.
+SUMMARY_COLUMNS = (
+    "operation",
+    "concurrency",
+    "requests",
+    "repeat",
+    "template",
+    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
+    "total_sec",
+    "sec_per_sandbox",
+    "tps",
+    "attempted",
+    "succeeded",
+    "failed",
+    "setup_sec",
+    "teardown_sec",
+    "sandbox_count",
+    "probe_count",
+    "probe_sec_sum",
+    "dispose_error_count",
+    "usable_native_count",
+    "usable_fallback_count",
+    "usable_native_fraction",
+    "scoped_cleanup",
+    "leak_risk",
+    "valid",
+    "invalid_reason",
+    "trial_dir",
 )
 
 
 def _flat_stats(summary: dict) -> dict:
-    """Flatten the caliber percentile dicts into op_sec_min/... columns.
+    """Flatten the caliber percentile dicts into api_min/... columns.
 
     Accepts BOTH summary shapes: the in-process aggregate (nested ``api_sec``
     etc.) and the subprocess child's flat ``summary.json`` (which already
-    carries ``op_sec_min`` etc. at the top level) -- the latter passes
+    carries ``api_min`` etc. at the top level) -- the latter passes
     through untouched, so the run-root summary.csv keeps the child's numbers.
     """
     out: dict = {}
@@ -51,56 +83,43 @@ def _flat_stats(summary: dict) -> dict:
 
 
 def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
-    """One flat row per trial: meta + all calibers + outcome -- the summary shape.
+    """One flat row per trial: the single summary schema (SUMMARY_COLUMNS).
 
-    Used for both the per-batch ``summary.json`` and the run-root
-    ``summary.csv`` so the two surfaces read identically. Column order is
-    deliberate: the identity (operation/concurrency/requests), the operation's
-    own percentiles, the test-window total and the per-sandbox amortized time
-    come first; everything else (other calibers, success counts, flags)
-    follows.
+    Identity (operation/concurrency/requests/repeat/template), then every
+    caliber's percentiles, then the test-window total and the per-sandbox
+    amortized time, then counts/validity/metadata. ``tps`` is succeeded per
+    second of the timed window; all durations are seconds.
     """
     stats = _flat_stats(summary)
     row = {
         "operation": summary.get("operation"),
         "concurrency": summary.get("concurrency"),
         "requests": summary.get("requests"),
+        "repeat": summary.get("repeat"),
+        "template": summary.get("template"),
+        "total_sec": summary.get("total_sec"),
+        "sec_per_sandbox": summary.get("sec_per_sandbox"),
+        "tps": summary.get("tps", summary.get("throughput_ops_per_sec")),
+        "attempted": summary.get("attempted"),
+        "succeeded": summary.get("succeeded"),
+        "failed": summary.get("failed"),
+        "setup_sec": summary.get("setup_sec"),
+        "teardown_sec": summary.get("teardown_sec"),
+        "sandbox_count": summary.get("sandbox_count"),
+        "probe_count": summary.get("probe_count"),
+        "probe_sec_sum": summary.get("probe_sec_sum"),
+        "dispose_error_count": summary.get("dispose_error_count"),
+        "usable_native_count": summary.get("usable_native_count"),
+        "usable_fallback_count": summary.get("usable_fallback_count"),
+        "usable_native_fraction": summary.get("usable_native_fraction"),
+        "scoped_cleanup": summary.get("scoped_cleanup"),
+        "leak_risk": summary.get("leak_risk"),
+        "valid": summary.get("valid"),
+        "invalid_reason": summary.get("invalid_reason"),
+        "trial_dir": trial_dir,
     }
-    for stat in _STAT_KEYS:
-        row[f"op_sec_{stat}"] = stats.get(f"op_sec_{stat}")
-    row["total_sec"] = summary.get("total_sec")
-    row["sec_per_sandbox"] = summary.get("sec_per_sandbox")
-    row.update(
-        {
-            "repeat": summary.get("repeat"),
-            "attempted": summary.get("attempted"),
-            "succeeded": summary.get("succeeded"),
-            "failed": summary.get("failed"),
-            "throughput_ops_per_sec": summary.get("throughput_ops_per_sec"),
-            # Whole-trial wall clocks (unrelated to the per-op percentiles).
-            "setup_sec": summary.get("setup_sec"),
-            "phase_wall_sec": summary.get("phase_wall_sec"),
-            "teardown_sec": summary.get("teardown_sec"),
-            "probe_count": summary.get("probe_count"),
-            "probe_sec_sum": summary.get("probe_sec_sum"),
-            "dispose_error_count": summary.get("dispose_error_count"),
-            "usable_native_count": summary.get("usable_native_count"),
-            "usable_fallback_count": summary.get("usable_fallback_count"),
-            "usable_native_fraction": summary.get("usable_native_fraction"),
-            "sandbox_count": summary.get("sandbox_count"),
-            "scoped_cleanup": summary.get("scoped_cleanup"),
-            "leak_risk": summary.get("leak_risk"),
-            "valid": summary.get("valid"),
-            "invalid_reason": summary.get("invalid_reason"),
-            "trial_dir": trial_dir,
-        }
-    )
-    for prefix, _key in _CALIBERS:
-        if prefix == "op_sec":
-            continue
-        for stat in _STAT_KEYS:
-            row[f"{prefix}_{stat}"] = stats.get(f"{prefix}_{stat}")
-    return row
+    row.update(stats)
+    return {key: row.get(key) for key in SUMMARY_COLUMNS}
 
 
 def _op_row(result) -> dict:
@@ -137,6 +156,7 @@ def aggregate_trials(
     concurrency: int | None = None,
     requests: int | None = None,
     repeat: int = 0,
+    template: str | None = None,
     lifetimes: list[dict] | None = None,
     verify_mode: str = "none",
 ) -> dict:
@@ -160,6 +180,7 @@ def aggregate_trials(
         "concurrency": concurrency,
         "requests": requests,
         "repeat": repeat,
+        "template": template,
         "attempted": attempted,
         "succeeded": succeeded,
         "failed": failed,
@@ -246,10 +267,13 @@ def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
 
 _SANDBOXES_COLUMNS = [
     # Trial context (filled by the run-root concatenation; blank in a batch's
-    # own table where the directory already identifies the trial).
+    # own table where the directory already identifies the trial), then the
+    # sandbox identity, its performance columns, and only then timestamps/status.
     "operation",
     "concurrency",
     "repeat",
+    "body_index",
+    "trial_id",
     "sandbox_id",
     "origin",
     "template",
@@ -257,11 +281,11 @@ _SANDBOXES_COLUMNS = [
     "replica",
     "wave",
     "cold_warm",
-    "created_at",
-    "killed_at",
-    "alive_sec",
     "create_sec",
     "usable_sec",
+    "alive_sec",
+    "created_at",
+    "killed_at",
     "probe_count",
     "op_status",
     "kill_status",
@@ -283,6 +307,7 @@ def write_trial_artifacts(
     repeat: int,
     result: TrialResult,
     *,
+    template: str | None = None,
     lifetimes: list[dict] | None = None,
     verify_mode: str = "none",
 ) -> Path:
@@ -300,6 +325,7 @@ def write_trial_artifacts(
         concurrency=concurrency,
         requests=requests,
         repeat=repeat,
+        template=template,
         lifetimes=lifetimes,
         verify_mode=verify_mode,
     )
@@ -314,43 +340,17 @@ def write_trial_artifacts(
 
 
 # ---------------------------------------------------------------- run-root artifacts
-_SUMMARY_COLUMNS = [
-    "operation",
-    "concurrency",
-    "requests",
-    # The operation's own percentiles first (min/p50/p90/p95/p99/avg/max),
-    # then the test-window total and the per-sandbox amortized time.
-    *[f"op_sec_{stat}" for stat in _STAT_KEYS],
-    "total_sec",
-    "sec_per_sandbox",
-    "repeat",
-    "attempted",
-    "succeeded",
-    "failed",
-    "throughput_ops_per_sec",
-    "setup_sec",
-    "phase_wall_sec",
-    "teardown_sec",
-    "sandbox_count",
-    "usable_native_fraction",
-    "usable_fallback_count",
-    "dispose_error_count",
-    "probe_count",
-    "valid",
-    "invalid_reason",
-    "trial_dir",
-]
-_SUMMARY_COLUMNS += [f"{prefix}_{stat}" for prefix, _ in _CALIBERS if prefix != "op_sec" for stat in _STAT_KEYS]
-
-
 def write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
-    """The run-root overall summary: one flat row per trial (all calibers)."""
+    """The run-root overall summary: one flat row per trial (SUMMARY_COLUMNS).
+
+    This is the ONLY summary writer (the runner calls it after every trial), so
+    the column schema can never drift between batching and final flush.
+    """
     rows = []
     for summary, trial_dir in zip(summaries, trial_dirs):
-        row = flat_trial_row(summary, trial_dir=trial_dir)
-        rows.append({key: row.get(key) for key in _SUMMARY_COLUMNS})
+        rows.append(flat_trial_row(summary, trial_dir=trial_dir))
     with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=_SUMMARY_COLUMNS, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=SUMMARY_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -372,26 +372,27 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
             ok_token = f"ok=- (invalid: {str(summary['invalid_reason'])[:60]})"
         else:
             ok_token = f"ok={summary['succeeded']}/{summary['attempted']}"
+        tps = summary.get("tps", summary.get("throughput_ops_per_sec"))
         lines.append(
             f"{summary['operation']:12} c={summary['concurrency']!s:<4} "
             f"{ok_token} "
-            f"tps={summary.get('throughput_ops_per_sec')} valid={summary.get('valid')}"
+            f"tps={tps} valid={summary.get('valid')}"
         )
-        # Every operation's own timing set: min / p50 / p95 / p99 / max for
-        #   op    = the operation's API call (create/snapshot/restore/clone/pause/resume call)
+        # Every operation's own timing set: min / p50 / p90 / p95 / p99 / avg / max for
+        #   api    = the operation's API call (create/snapshot/restore/clone/pause/resume call)
         #   usable= creation -> first probe success (create/restore/clone/resume only)
         #   alive = creation -> kill (the sandbox's total execution time)
         #   dispose = the per-call recycle teardown after the timed window
         # Read through the flattened row: process-isolated trials come back as
-        # the child's flat summary.json (op_sec_* at top level), in-process
-        # ones as the nested aggregate -- flat_trial_row accepts both.
+        # the child's flat summary.json (api_* at top level), in-process ones as
+        # the nested aggregate -- flat_trial_row accepts both.
         flat = flat_trial_row(summary)
         stats = []
         for label, prefix in (
-            ("op", "op_sec"),
-            ("usable", "usable_sec"),
-            ("alive", "alive_sec"),
-            ("dispose", "dispose_sec"),
+            ("api", "api"),
+            ("usable", "usable"),
+            ("alive", "alive"),
+            ("dispose", "dispose"),
         ):
             pct = {stat: flat.get(f"{prefix}_{stat}") for stat in _STAT_KEYS}
             if any(value is not None for value in pct.values()):
@@ -400,13 +401,10 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
                     f"p95={_fmt_sec(pct.get('p95'))} p99={_fmt_sec(pct.get('p99'))} "
                     f"max={_fmt_sec(pct.get('max'))}"
                 )
-        if flat.get("phase_wall_sec") is not None:
-            phase = flat.get("phase_wall_sec") or 0.0
-            total = flat.get("total_sec")
-            total = phase if total is None else total
+        if flat.get("total_sec") is not None:
             stats.append(
                 f"trial: prep={_fmt_sec(flat.get('setup_sec'))}s "
-                f"test={_fmt_sec(total)}s teardown={_fmt_sec(flat.get('teardown_sec'))}s "
+                f"test={_fmt_sec(flat.get('total_sec'))}s teardown={_fmt_sec(flat.get('teardown_sec'))}s "
                 f"per_sandbox={_fmt_sec(flat.get('sec_per_sandbox'))}s"
                 "  (test = start-to-end of the timed window; prep + cleanup excluded)"
             )

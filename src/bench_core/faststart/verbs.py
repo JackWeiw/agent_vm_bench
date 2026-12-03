@@ -79,9 +79,12 @@ class ProviderVerbs:
         self.run_id = run_id
         self.trial_id = trial_id
         # Sandbox lifetime ledger: id -> creation stamps, closed by kill().
+        # One record per sandbox id: a failed kill keeps the stamps so a
+        # teardown retry updates the SAME row instead of appending a duplicate.
         self._created_perf: dict[str, float] = {}
         self._created_wall: dict[str, str] = {}
         self._origin: dict[str, str] = {}
+        self._lifetime_index: dict[str, dict] = {}
         self.sandbox_lifetimes: list[dict] = []
 
     # ------------------------------------------------------------------ ledger
@@ -97,51 +100,70 @@ class ProviderVerbs:
     def _record_killed(self, sandbox_id: str, kill_status: str) -> None:
         if not sandbox_id:
             return
-        created_perf = self._created_perf.pop(sandbox_id, None)
-        created_wall = self._created_wall.pop(sandbox_id, None)
-        origin = self._origin.pop(sandbox_id, "unknown")
+        # One row per sandbox id. A failed kill keeps the creation stamps, so a
+        # teardown retry recomputes alive_sec from the ORIGINAL creation and
+        # updates this same record instead of appending a duplicate row.
+        created_perf = self._created_perf.get(sandbox_id)
+        created_wall = self._created_wall.get(sandbox_id)
+        origin = self._origin.get(sandbox_id, "unknown")
         alive_sec = None if created_perf is None else time.perf_counter() - created_perf
-        self.sandbox_lifetimes.append(
-            {
+        entry = self._lifetime_index.get(sandbox_id)
+        if entry is None:
+            entry = {
                 "sandbox_id": sandbox_id,
                 "operation": self.operation,
                 "run_id": self.run_id,
                 "trial_id": self.trial_id,
                 "origin": origin,
                 "created_at": created_wall,
+            }
+            self._lifetime_index[sandbox_id] = entry
+            self.sandbox_lifetimes.append(entry)
+        entry.update(
+            {
+                "origin": origin,
+                "created_at": entry.get("created_at") or created_wall,
                 "killed_at": _now_iso(),
                 "alive_sec": None if alive_sec is None else round(alive_sec, 6),
                 "kill_status": kill_status,
             }
         )
+        if kill_status == "ok":
+            self._created_perf.pop(sandbox_id, None)
+            self._created_wall.pop(sandbox_id, None)
+            self._origin.pop(sandbox_id, None)
 
     def lifetimes(self) -> list[dict]:
         """Closed lifetime records; open (never-killed) sandboxes are appended by the caller."""
         return list(self.sandbox_lifetimes)
 
-    def flush_open_lifetimes(self) -> None:
-        """Append records for sandboxes still open after teardown (abandoned kills).
+    def flush_open_lifetimes(self, kill_status: str = "open") -> None:
+        """Record sandboxes still open after teardown.
 
-        Keeps the ledger's "every created sandbox is accounted for" guarantee:
-        ``killed_at`` / ``alive_sec`` stay None with ``kill_status="open"``, so
-        a teardown timeout shows up as an unaccounted window instead of the
-        sandbox silently vanishing from the artifacts.
+        ``kill_status='open'``: the kill was abandoned with nothing in flight.
+        ``kill_status='abandoned'``: teardown timed out while kill workers were
+        still running -- the state is genuinely unknown, so it must not
+        masquerade as a clean "open" record. Every created sandbox stays
+        accounted for, and a record already written for the same id is updated
+        in place instead of duplicated.
         """
         for sandbox_id in list(self._created_perf):
-            self.sandbox_lifetimes.append(
-                {
+            entry = self._lifetime_index.get(sandbox_id)
+            if entry is None:
+                entry = {
                     "sandbox_id": sandbox_id,
                     "operation": self.operation,
                     "run_id": self.run_id,
                     "trial_id": self.trial_id,
-                    "origin": self._origin.pop(sandbox_id, "unknown"),
-                    "created_at": self._created_wall.pop(sandbox_id, None),
-                    "killed_at": None,
-                    "alive_sec": None,
-                    "kill_status": "open",
+                    "origin": self._origin.get(sandbox_id, "unknown"),
+                    "created_at": self._created_wall.get(sandbox_id),
                 }
-            )
+                self._lifetime_index[sandbox_id] = entry
+                self.sandbox_lifetimes.append(entry)
+            entry.update({"killed_at": None, "alive_sec": None, "kill_status": kill_status})
             self._created_perf.pop(sandbox_id, None)
+            self._created_wall.pop(sandbox_id, None)
+            self._origin.pop(sandbox_id, None)
 
     # ------------------------------------------------------------------ probe
     def _probe(self, inst: SandboxInstance, t0: float) -> tuple[float | None, int, float]:
@@ -160,11 +182,15 @@ class ProviderVerbs:
         count = 0
         spent = 0.0
         while True:
-            if time.perf_counter() - t0 > self.readiness.timeout_sec:
+            elapsed = time.perf_counter() - t0
+            if elapsed > self.readiness.timeout_sec:
                 return None, count, spent
+            # Bound the single exec too: a hung exec (docker/SDK network) would
+            # otherwise pin the worker past the probe budget.
+            remaining = max(1, int(self.readiness.timeout_sec - elapsed))
             started = time.perf_counter()
             try:
-                result = self.provider.exec(inst, self.readiness.probe_command)
+                result = self.provider.exec(inst, self.readiness.probe_command, timeout=remaining)
                 spent += time.perf_counter() - started
                 count += 1
                 if result.exit_code == 0:

@@ -124,9 +124,10 @@ def main(argv: list[str] | None = None) -> int:
                     body.setdefault("verify", "sample")
     validate_suite(suite)
     # Boot-field preflight: a template/image/resources field the provider
-    # cannot honor would measure the wrong shape (fail-fast under --strict).
+    # cannot honor is a hard error -- a benchmark must not silently measure a
+    # different shape.
     provider_cls = _provider_class(suite.provider)
-    _preflight_boot(suite, provider_cls, strict=args.strict)
+    _preflight_boot(suite, provider_cls)
     plan = expand_plan(
         suite,
         operations=_csv_list(args.operations),

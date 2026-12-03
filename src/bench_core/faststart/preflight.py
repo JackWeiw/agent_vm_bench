@@ -83,13 +83,14 @@ def _capability_matrix(suite, plan: list[Trial]) -> dict:
     return matrix
 
 
-def _preflight_boot(suite, provider_cls, *, strict: bool) -> None:
-    """Reject (or warn about) boot fields the provider cannot honor.
+def _preflight_boot(suite, provider_cls) -> None:
+    """Fail fast on boot fields the provider cannot honor.
 
     The boot spec comes from the selected provider block (template/image/
-    resources). A field the provider declares unsupported would make the
-    measurement describe the wrong shape, so --strict fails; the default
-    warns and lets the provider decide.
+    resources) plus the optional template axis. A field the provider declares
+    unsupported would make the measurement describe the wrong shape (say
+    2vCPU/2GiB in the config but the provider's default image at run time),
+    so this is always fatal -- never a silent drift.
     """
     supported = getattr(provider_cls, "supported_profile_fields", frozenset())
     resources_supported = getattr(provider_cls, "resources_supported", False)
@@ -97,19 +98,19 @@ def _preflight_boot(suite, provider_cls, *, strict: bool) -> None:
     problems: list[str] = []
     if boot.template and "template" not in supported:
         problems.append("template")
+    if suite.templates and "template" not in supported:
+        problems.append("templates")
     if boot.image and "image" not in supported:
         problems.append("image")
     if boot.resources and ("resources" not in supported or not resources_supported):
         problems.append("resources")
     if not problems:
         return
-    message = (
+    raise SystemExit(
         f"the {suite.provider!r} block uses field(s) unsupported by the provider: "
-        f"{problems} (supported: {sorted(supported)})"
+        f"{problems} (supported: {sorted(supported)}) -- fix the config or pick a "
+        "provider that honors it; a benchmark must not silently measure a different shape"
     )
-    if strict:
-        raise SystemExit(message)
-    logger.warning("%s -- the provider may ignore them", message)
 
 
 def _preflight_semantics(suite, plan: list[Trial], provider_cls) -> None:

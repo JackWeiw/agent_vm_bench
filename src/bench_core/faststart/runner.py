@@ -15,12 +15,13 @@ import os
 import sys
 import time
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 from bench_core.faststart.artifacts import (
-    flat_trial_row,
     write_report,
     write_sandboxes_csv,
+    write_summary_csv,
     write_trial_artifacts,
 )
 from bench_core.faststart.config import op_body, workload_for
@@ -87,11 +88,22 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
 
 
 def _trial_dir_of(out: Path, trial: Trial) -> Path:
-    return out / trial.operation / f"c{trial.concurrency}" / f"r{trial.requests}" / f"repeat-{trial.repeat:02d}"
+    # body_index is part of the path: bodies are free-form lists, so two bodies
+    # of one operation can share operation/concurrency/requests/repeat. The
+    # template segment appears only when the suite declares a template axis.
+    segments = [out, trial.operation, f"b{trial.body_index}"]
+    if trial.template_index >= 0:
+        segments.append(f"t{trial.template_index}")
+    segments += [f"c{trial.concurrency}", f"r{trial.requests}", f"repeat-{trial.repeat:02d}"]
+    path = segments[0]
+    for segment in segments[1:]:
+        path = path / segment
+    return path
 
 
 def _trial_id_of(trial: Trial) -> str:
-    return f"{trial.operation}-c{trial.concurrency}-r{trial.requests}-rep{trial.repeat}"
+    template = f"-t{trial.template_index}" if trial.template_index >= 0 else ""
+    return f"{trial.operation}-b{trial.body_index}{template}-c{trial.concurrency}-r{trial.requests}-rep{trial.repeat}"
 
 
 def _cleanup_flags(suite) -> dict:
@@ -122,92 +134,96 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
     summaries: list[dict] = []
     trial_dirs: list[str] = []
     sandbox_rows: list[dict] = []
-    for index, trial in enumerate(plan, 1):
-        trial_id = _trial_id_of(trial)
-        trial_dir = _trial_dir_of(out, trial)
-        logger.info(
-            "[%d/%d] %s c=%d requests=%d",
-            index,
-            len(plan),
-            trial.operation,
-            trial.concurrency,
-            trial.requests,
-        )
+    matrix = _capability_matrix(suite, plan)
+
+    def _flush() -> None:
+        """Rewrite the run-root surfaces with every completed trial.
+
+        Called after EACH trial and once in finally: a driver crash, Ctrl+C or
+        a hung child must not lose the trials that already finished.
+        """
         try:
-            if trial.isolation is Isolation.PROCESS:
-                summary = _run_trial_subprocess(
-                    suite, trial, trial_dir, run_id, trial_id, log_level=getattr(args, "log_level", "info")
-                )
-            else:
-                summary = _run_trial_inprocess(suite, trial, trial_dir, run_id, trial_id)
-        except Exception as exc:  # noqa: BLE001 -- one broken trial must not lose the run's summaries
-            logger.error("trial %s crashed the driver: %s: %s", trial_id, type(exc).__name__, exc)
-            summary = {
-                "operation": trial.operation,
-                "concurrency": trial.concurrency,
-                "requests": trial.requests,
-                "repeat": trial.repeat,
-                "attempted": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "api_sec": {},
-                "usable_sec": {},
-                "sandbox_alive_sec": {},
-                "usable_native_fraction": 0.0,
-                "usable_fallback_count": 0,
-                "probe_count": 0,
-                "dispose_error_count": 0,
-                "sandbox_count": 0,
-                "throughput_ops_per_sec": None,
-                "valid": False,
-                "invalid_reason": f"driver_error: {type(exc).__name__}: {exc}"[:120],
-            }
-            summary.update(_cleanup_flags(suite))
-        summaries.append(summary)
-        trial_dirs.append(str(trial_dir.relative_to(out)))
-        batch_sandboxes = trial_dir / "sandboxes.csv"
-        if batch_sandboxes.exists():
-            # The whole-run sandbox table concatenates every batch's own
-            # sandboxes.csv (already joined per batch by the trial writer),
-            # tagging each row with its trial context so the global table can
-            # be filtered by operation/concurrency.
-            with open(batch_sandboxes, encoding="utf-8", newline="") as handle:
-                for row in csv.DictReader(handle):
-                    row["operation"] = trial.operation
-                    row["concurrency"] = trial.concurrency
-                    row["repeat"] = trial.repeat
-                    sandbox_rows.append(row)
-        # Calm-down between trials: the batch teardown (whole-run products are
-        # reaped there) needs to settle before the next measurement starts.
-        cooldown = float(getattr(suite, "cooldown_sec", 0.0) or 0.0)
-        if cooldown > 0 and index < len(plan):
-            logger.info("cooldown %.1fs after %s before the next trial", cooldown, trial_id)
-            time.sleep(cooldown)
-    # The run-root overall summary: one flat row per trial with every caliber.
-    write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
-    _write_summary_csv(out / "summary.csv", summaries, trial_dirs)
-    write_report(out / "report.txt", summaries, _capability_matrix(suite, plan))
+            write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
+            write_summary_csv(out / "summary.csv", summaries, trial_dirs)
+            write_report(out / "report.txt", summaries, matrix)
+        except Exception:  # noqa: BLE001 -- a flush failure must not mask the trial outcome
+            logger.exception("incremental artifact flush failed")
+
+    try:
+        for index, trial in enumerate(plan, 1):
+            trial_id = _trial_id_of(trial)
+            trial_dir = _trial_dir_of(out, trial)
+            logger.info(
+                "[%d/%d] %s b=%d c=%d requests=%d",
+                index,
+                len(plan),
+                trial.operation,
+                trial.body_index,
+                trial.concurrency,
+                trial.requests,
+            )
+            try:
+                if trial.isolation is Isolation.PROCESS:
+                    summary = _run_trial_subprocess(
+                        suite, trial, trial_dir, run_id, trial_id, log_level=getattr(args, "log_level", "info")
+                    )
+                else:
+                    summary = _run_trial_inprocess(suite, trial, trial_dir, run_id, trial_id)
+            except Exception as exc:  # noqa: BLE001 -- one broken trial must not lose the run's summaries
+                logger.error("trial %s crashed the driver: %s: %s", trial_id, type(exc).__name__, exc)
+                summary = {
+                    "operation": trial.operation,
+                    "concurrency": trial.concurrency,
+                    "requests": trial.requests,
+                    "repeat": trial.repeat,
+                    "attempted": 0,
+                    "succeeded": 0,
+                    "failed": 0,
+                    "api_sec": {},
+                    "usable_sec": {},
+                    "sandbox_alive_sec": {},
+                    "usable_native_fraction": 0.0,
+                    "usable_fallback_count": 0,
+                    "probe_count": 0,
+                    "dispose_error_count": 0,
+                    "sandbox_count": 0,
+                    "throughput_ops_per_sec": None,
+                    "valid": False,
+                    "invalid_reason": f"driver_error: {type(exc).__name__}: {exc}"[:120],
+                }
+                summary.update(_cleanup_flags(suite))
+            summary.setdefault("template", getattr(trial, "template", None) or suite.boot.template)
+            summaries.append(summary)
+            trial_dirs.append(str(trial_dir.relative_to(out)))
+            batch_sandboxes = trial_dir / "sandboxes.csv"
+            if batch_sandboxes.exists():
+                # The whole-run sandbox table concatenates every batch's own
+                # sandboxes.csv (already joined per batch by the trial writer),
+                # tagging each row with its trial context.
+                with open(batch_sandboxes, encoding="utf-8", newline="") as handle:
+                    for row in csv.DictReader(handle):
+                        row["operation"] = trial.operation
+                        row["concurrency"] = trial.concurrency
+                        row["repeat"] = trial.repeat
+                        row["body_index"] = trial.body_index
+                        row["trial_id"] = trial_id
+                        sandbox_rows.append(row)
+            _flush()
+            # Calm-down between trials: the batch teardown (whole-run products
+            # are reaped there) needs to settle before the next measurement.
+            cooldown = float(getattr(suite, "cooldown_sec", 0.0) or 0.0)
+            if cooldown > 0 and index < len(plan):
+                logger.info("cooldown %.1fs after %s before the next trial", cooldown, trial_id)
+                time.sleep(cooldown)
+    finally:
+        # Runs on normal exit, a raised exception, or Ctrl+C.
+        _flush()
     logger.info("estimate was: %s", estimate)
     failed_trials = sum(1 for s in summaries if not s.get("valid"))
     if failed_trials:
         logger.warning("%d/%d trials invalid; see summary.csv / report.txt", failed_trials, len(summaries))
         return 1
     return 0
-
-
-def _write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
-    """The run-root overall summary: one flat row per trial (all calibers)."""
-    rows = []
-    for summary, trial_dir in zip(summaries, trial_dirs):
-        full = flat_trial_row(summary, trial_dir=trial_dir)
-        rows.append(full)
-    if not rows:
-        return
-    fieldnames = list(rows[0])
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
@@ -224,7 +240,7 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "base_config": suite.base_config,
         "run_id": run_id,
         "trial_id": trial_id,
-        "template": suite.boot.template,
+        "template": trial.template or suite.boot.template,
         "image": suite.boot.image,
         "resources": suite.boot.resources,
         "timeouts": trial.timeouts.__dict__,
@@ -316,9 +332,12 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
     from bench_core.faststart.executor import run_trial
 
     provider = _build_provider(suite.provider, suite)
+    # A trial pinned by the optional template axis boots from that template;
+    # otherwise the suite's provider-block boot spec applies.
+    boot = suite.boot if trial.template is None else replace(suite.boot, template=trial.template)
     verbs = ProviderVerbs(
         provider,
-        suite.boot,
+        boot,
         {"managed_by": "faststart-bench", "run_id": run_id, "trial_id": trial_id},
         trial.readiness,
         operation=trial.operation,
@@ -340,6 +359,7 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
         trial.requests,
         trial.repeat,
         result,
+        template=trial.template or suite.boot.template,
         lifetimes=verbs.sandbox_lifetimes,
         verify_mode=trial.verification.mode,
     )
@@ -350,6 +370,7 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
             concurrency=trial.concurrency,
             requests=trial.requests,
             repeat=trial.repeat,
+            template=trial.template or suite.boot.template,
             lifetimes=verbs.sandbox_lifetimes,
             verify_mode=trial.verification.mode,
         ),

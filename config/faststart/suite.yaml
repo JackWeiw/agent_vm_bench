@@ -15,6 +15,8 @@ cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前�
 max_live: null            # 可选：估算存活峰值超过它就拒绝运行（保护后端）
 # base_config: "bench.yaml" # 可选：provider 连接块放在外部 YAML（bench-core 同款
 #                           #   配置）；本文件里的同名 provider 块优先级更高
+# templates: ["tpl-a", "tpl-b"]  # 可选：多模板轴——对非 multi_image 操作做笛卡尔积，
+#                                #   每个 trial 固定一个模板（summary/sandboxes 有 template 列）
 
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
 
