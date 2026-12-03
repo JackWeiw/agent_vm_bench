@@ -179,7 +179,8 @@ sweep-config 键、进程分片、结果解读（`trial-summary.csv` / `ratio-su
 
 ## 旧版后端
 
-`src/` 之前的工具已冻结，与内核零代码共享。仅当依赖其特有行为（batch 调度、smap_tool / vm_monitor 集成）时才用：
+`src/` 之前的工具已冻结，与内核零代码共享。仅当依赖其特有行为（batch 调度、smap_tool 集成）时才用
+（vm_monitor 已由 `bench_core` 自动编排，不再是旧版专属）：
 
 | 后端 | 入口 | 指南 |
 |------|------|------|
@@ -215,7 +216,8 @@ unset DOCUMENT_E2B_ACCESS_TOKEN DOCUMENT_E2B_API_KEY DOCUMENT_E2B_API_URL DOCUME
 
 ## vm_monitor 包
 
-统一监控框架，支持多种 VMM 类型（被旧版 batch 调度器使用；尚未接入 bench-core 内核）。由
+统一监控框架，支持多种 VMM 类型（旧版 batch 调度器在用；`bench_core` 会按
+`provider.vmm_type` 自动编排，`--vm-monitor auto|true|false` / `--no-vm-monitor` 可覆盖）。由
 `pip install -e .` 安装为 **`vm-monitor`** 控制台脚本。采样读 `/proc` 与 `/sys`，所以
 **真实采集需 Linux 主机**（Windows/macOS 可 import、可跑 `--help`，但采集器拿不到数据）。
 

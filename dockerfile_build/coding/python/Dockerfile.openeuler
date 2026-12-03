@@ -25,7 +25,7 @@
 # Build:  docker build -t openeuler-coding-python-bench:24.03-lts-sp3-linuxarm64 -f Dockerfile.openeuler .
 # Push:   OS=openeuler HARBOR_IP=X bash push_to_harbor.sh
 # Template: python3 ../../build_e2b.py --server-ip X --harbor-ip X \
-#     --alias openeuler-coding-python-v1 --image e2b-orchestration/openeuler-coding-python-bench:custom
+#     --alias openclaw-coding-python-v1 --image e2b-orchestration/openeuler-coding-python-bench:custom
 FROM openeuler-24.03-lts-sp3:latest
 
 ENV DEBIAN_FRONTEND=noninteractive

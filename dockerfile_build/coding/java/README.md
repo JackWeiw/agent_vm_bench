@@ -158,6 +158,24 @@ docker build -t ubuntu-openclaw-coding-java:24.04-x86_64 -f Dockerfile.x86 .
 docker build -t ubuntu-openclaw-coding-java:24.04-linuxarm64 -f Dockerfile .
 ```
 
+**openEuler (optional, ARM64 only):**
+
+The openEuler build uses `Dockerfile.openeuler` on an
+`openeuler-24.03-lts-sp3:latest` base, which is loaded from tar (not a
+pull-able registry):
+
+```bash
+# Step 0 — load the openEuler ARM64 base image
+wget https://repo.openeuler.org/openEuler-24.03-LTS-SP3/docker_img/aarch64/openEuler-docker.aarch64.tar.xz
+xz -d openEuler-docker.aarch64.tar.xz
+docker load -i openEuler-docker.aarch64.tar
+
+# Build (dnf + the gson clone go through the corp proxy)
+docker build -t openeuler-coding-java-bench:24.03-lts-sp3-linuxarm64 -f Dockerfile.openeuler \
+  --build-arg HTTP_PROXY=http://<proxy>:8080 \
+  --build-arg HTTPS_PROXY=http://<proxy>:8080 .
+```
+
 `apt` and the gson clone go through the corp proxy, so pass it explicitly:
 
 ```bash
@@ -182,6 +200,8 @@ docker build -t ubuntu-openclaw-coding-java:24.04-x86_64 -f Dockerfile.x86 \
 PROXY=http://<proxy>:8080 HARBOR_IP=X bash push_to_harbor.sh
 # For x86_64, set ARCH=x86 (default is arm)
 ARCH=x86 PROXY=http://<proxy>:8080 HARBOR_IP=X bash push_to_harbor.sh
+# For openEuler (ARM64 only), set OS=openeuler
+OS=openeuler PROXY=http://<proxy>:8080 HARBOR_IP=X bash push_to_harbor.sh
 
 # Build the E2B template (alias is free-form; no code registration needed)
 python3 ../../build_e2b.py --server-ip X --harbor-ip X \
