@@ -396,3 +396,24 @@ def test_completed_trials_survive_a_later_crash(tmp_path, monkeypatch):
     assert rows[0]["valid"] == "True"  # the finished trial is still there
     assert "driver_error" in (rows[1]["invalid_reason"] or "")
     assert (out / "report.txt").exists()
+
+
+def test_bench_cli_imports_first_without_a_cycle():
+    """The gitcode tree re-exports build_provider from bench_cli through
+    bench.__getattr__; importing bench_cli FIRST (its console entry) must not
+    hit a partially-initialized-module cycle."""
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    pytest.importorskip("bench_core.bench_cli")
+    proc = subprocess.run(
+        [sys.executable, "-c", "import bench_core.bench_cli"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=dict(os.environ),
+    )
+    assert proc.returncode == 0, proc.stderr
