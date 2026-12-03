@@ -1,0 +1,172 @@
+# faststart-bench suite — 控制面启停操作基准
+#
+# 快速跑（本机 AENV 服务，已实测）:
+#   PYTHONPATH=src python3 -m bench_core.faststart.cli \
+#     --suite config/faststart/suite.yaml --output-root results/fs-aenv
+#
+# 切后端 = 改下面 provider: 一行。凭证不在本文件：
+#   aenv/e2b  → ~/.e2b/config.json（{"teamApiKey": "e2b_..."}）
+#   sandboxsched → shell 环境变量 OPEN_SANDBOX_API_KEY
+
+provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b | cubesandbox
+isolation: auto           # auto = fake/docker 进程内，其余每 trial 子进程（卡死可杀）
+cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前的 calm-down 秒数
+                          # （回收抖动会影响下一批测量；--cooldown-sec 可覆盖）
+max_live: null            # 可选：估算存活峰值超过它就拒绝运行（保护后端）
+# base_config: "bench.yaml" # 可选：provider 连接块放在外部 YAML（bench-core 同款
+#                           #   配置）；本文件里的同名 provider 块优先级更高
+# templates: ["tpl-a", "tpl-b"]  # 可选：多模板轴——对非 multi_image 操作做笛卡尔积，
+#                                #   每个 trial 固定一个模板（summary/sandboxes 有 template 列）
+
+# ══════════════════ provider 连接块（只读被选中的那块）══════════════════
+
+aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
+  template: "swerebench-arm64-aftership-clickhouse-sql-parser"
+                          # 模板名字：服务端 GET /templates 的 names 字段；
+                          # 本机部署注册的就是这个名字（创建/快照/恢复均实测）
+  create_timeout: 86400   # 服务端沙箱 TTL（秒）
+  sandbox_ids_file: "sandboxs_fs_aenv.txt"
+  # snapshot_dir: "..."   # 可选：挂起快照统计目录（AENV 宿主路径）
+  # aenv_home_path: "..." # 可选：AENV home（持久化沙箱树位置）
+  # ccl_bind: false       # 可选：AENV 宿主侧 CCL/NUMA 亲和（需 root）
+  env:
+    E2B_API_URL: "http://localhost:8000"       # 控制面（创建/暂停/恢复）
+    E2B_SANDBOX_URL: "http://127.0.0.1:8000"   # 数据面（envd 代理，exec 探测走这里，必须可达）
+    E2B_API_KEY: "your_e2b_api_key_here"       # 占位符 → 回退 ~/.e2b/config.json
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+    E2B_DOMAIN: "e2b.app"
+
+aenv_go:                  # AENV Go worker 客户端（gitcode 主线），空块 = 继承上面的 aenv 块
+  # go_client_bin: "/path/to/go-client/bin"  # 可选：worker 二进制路径（默认 build.sh 产物）
+  # 前提：bash go-client/build.sh（缺二进制直接报错，不回退 e2b SDK）
+
+sandboxsched:             # OpenSandbox 服务（快照/恢复/多镜像也支持）
+  template: "python:3.11"
+  sandbox_ttl: 86400
+  sandbox_group: "sg-faststart"     # 必填：extensions.sandboxGroup，缺了服务端 400
+  domain: "localhost:8080"          # OpenSandbox 服务器地址
+  protocol: "http"
+  ready_timeout: 300                # 可选：创建后端点发布等待（大舰队调大）
+  # sandbox_ids_file: "sandboxs_sched.txt"  # 可选：detect 模式落盘文件
+  # api_key: "your_key_here"        # 可选：服务端开鉴权才需要
+  # use_server_proxy: false         # 可选：端点不可直连时走服务端代理
+  # envd_port: 49983                # 可选：沙箱内 envd 端口
+  resource:
+    cpu: "1"
+    memory: "2Gi"
+
+docker:
+  image: "ubuntu-openclaw-coding-python:24.04-arm64"
+  container_prefix: "oc-faststart"
+  cpu_limit: 2.0
+  memory_limit: "2g"
+  create_timeout: 300
+
+e2b:
+  template: "openclaw-coding-python-v1"
+  create_timeout: 86400
+  env:
+    E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
+    E2B_API_KEY: "your_e2b_api_key_here"
+    E2B_DOMAIN: "e2b.app"
+
+cubesandbox:              # CubeSandbox 服务（create/pause/resume；SDK 0.7.0）
+  template: "your-template-id"      # 模板 ID（或 env.CUBE_TEMPLATE_ID）
+  timeout: 86400                    # 沙箱空闲 TTL（秒）
+  request_timeout: 30               # SDK 控制面 HTTP 超时（秒）
+  env:
+    CUBE_API_URL: "http://127.0.0.1:3000"
+    CUBE_API_KEY: "your_key_here"
+    CUBE_SANDBOX_DOMAIN: "cube.app"
+
+# ══════════════════ 就绪探测（驱动侧，provider 一律不做内部等待）══════════════════
+
+readiness:
+  enabled: true           # false = 不做就绪探测（usable_sec 记 fallback，不阻塞）
+  interval_start_ms: 100  # 首次探测延迟
+  backoff: 1.5            # 退避系数
+  interval_max_ms: 1000   # 间隔上限
+  timeout_sec: 300        # 单请求探测预算，超时记 timeout
+  probe_command: "true"   # exit 0 即"可用"；业务就绪换成更强的命令
+
+# ══════════════════ 超时（秒）══════════════════
+
+timeouts:
+  request_sec: 300        # 单请求看门狗（api_sec + 探测预算）
+  trial_sec: 3600         # 整 trial 截止
+  teardown_sec: 300       # 回收预算
+  interrupt_grace_sec: 30 # SIGTERM 宽限
+  child_startup_sec: 60   # 子进程启动余量
+
+# ══════════════════ 正确性校验（默认关）══════════════════
+
+verification:
+  default_mode: none      # none | sample | all
+  samples: 3              # sample 模式抽查条数
+  strict: true            # 校验失败 → trial 无效
+
+# ══════════════════ 操作（8 个，全部启用）══════════════════
+# 每个操作一段，键一行一个（不要写成 {…} 内联）；每个键的作用见行尾注释。
+# 想只跑部分操作：注释掉对应块，或命令行 --operations create,restore 过滤。
+# 后端不支持的操作自动跳过（rollback 目前如此；--strict 则报错）；键写错直接报错。
+
+operations:
+  create:                    # 反复创建同一模板，测创建时延与吞吐（需要 EphemeralCapable）
+    concurrency: [1, 2]      # 并发梯度：每个值一个 trial
+    requests: [4, 8]         # 请求数列表：与 concurrency 按 grid 配对
+    grid: zip                # zip=按位配对 → (1,4) (2,8)，共 2 个 trial；
+                             #   product=全叉积 → (1,4)(1,8)(2,4)(2,8)，共 4 个（默认）；
+                             #   不给 requests 时 grid 不生效（请求数 = slots × iterations）
+    recycle: false           # 逐请求回收；默认 false = 产物留到本批 teardown 统一回收
+
+  multi_image:               # 多镜像冷/热启动，测镜像分发与缓存（EphemeralCapable + 镜像清单）
+    # 列表 = 多个镜像组；每组可再配 replicas / concurrency 列表。
+    # replicas 和 concurrency 一样支持列表，配对方式由 grid 决定：
+    #   grid: product（默认）= 全叉积；grid: zip = 按位配对（两列表等长）。
+    # 每个 (组 × 并发 × replicas) 组合是一个 trial，全部按顺序依次执行。
+    # schedule: flat = 不分冷/热波：镜像数 × replicas 个沙箱全部按 concurrency
+    #   并发出队（就是"按并发数拉起，总共 replicas×镜像数"）；
+    #   schedule: waves（默认）= 波 0 冷、后续波热，波间串行。
+    - image_list_file: images.txt   # 第 1 组：模板名与快照 ID 各一行（同一模板，见 images.txt）
+      replicas: [1, 2]              # 每镜像副本数（列表 → 参与网格）
+      concurrency: [1, 2]           # 同时在飞上限
+      grid: zip                     # 按位配对 → (1,1) (2,2) 共 2 个 trial；改 product 则 4 个
+      schedule: flat
+    - image_list_file: images.txt   # 第 2 组：更大副本量
+      replicas: [4]
+      concurrency: [2]
+      schedule: flat
+
+  snapshot:                  # 给运行中的沙箱打检查点（CheckpointCapable）
+    concurrency: [2]         # 并发梯度；slots 默认=concurrency → prepare 先建 2 个源，再 2 路并行打快照
+    slots: 2                 # 源沙箱数（prepare 阶段创建，不计入计时窗口）
+    iterations: 1            # 每请求重复次数；不给 requests 时请求数 = slots × iterations
+    repeats: 1               # 整个 trial 重复次数（结果并列输出）
+    verify: none             # none|sample|all：sample/all 开启 marker 校验（额外负载）
+
+  restore:                   # 从检查点新起沙箱（CheckpointCapable）
+    concurrency: [2]         # 2 路并行恢复；shared 模式下 slots 默认=concurrency（准备 2 个源快照）
+    requests: [4]
+    restore_source: shared   # shared=多请求共享同一快照并发恢复；independent=各自快照
+    verify: none             # 校验 restore 出来的沙箱里 marker 是否带回
+
+  rollback:                  # 原地回退到检查点（RollbackCapable；当前无后端声明→自动跳过）
+    concurrency: [1]
+
+  clone:                     # fork 运行中的沙箱成新沙箱（CloneCapable）
+    concurrency: [2]         # 2 路并行 fork（AENV 同一源不允许并发 fork，所以要 2 个源）
+    slots: 2                 # prepare 先建 2 个源沙箱，每个源串行 fork，源间并行
+    requests: [4]
+    verify: none
+
+  pause:                     # 挂起沙箱（LifecycleCapable）
+    concurrency: [1]
+    slots: 1                 # 源沙箱数（默认=concurrency）；requests 必须 ≤ slots（一个源只服务一次）
+    hold_sec: 5              # 挂起停留秒数（会体现在 alive_sec 里）
+    verify: none             # 校验恢复后 marker 是否还在
+
+  resume:                    # 恢复挂起的沙箱（LifecycleCapable）
+    concurrency: [1]
+    slots: 1
+    hold_sec: 5
+    verify: none

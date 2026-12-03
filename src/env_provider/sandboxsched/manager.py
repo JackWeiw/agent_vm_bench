@@ -83,6 +83,12 @@ except ImportError:  # pragma: no cover - SDK not installed in dev/test
         async def close(self):
             pass
 
+        async def create_snapshot(self, name=None):  # noqa: ARG002
+            class _Info:
+                id = "mock_snapshot_id"
+
+            return _Info()
+
     class Sandbox:  # type: ignore[no-redef]
         @staticmethod
         async def create(
@@ -127,6 +133,9 @@ except ImportError:  # pragma: no cover - SDK not installed in dev/test
             return _Page()
 
         async def kill_sandbox(self, sandbox_id):  # noqa: ARG002
+            pass
+
+        async def delete_snapshot(self, snapshot_id):  # noqa: ARG002
             pass
 
         async def get_sandbox_info(self, sandbox_id):  # noqa: ARG002
@@ -297,7 +306,13 @@ class SandboxManager(BaseSandboxManager):
         )
 
     def _create_single(
-        self, state: SandboxState, *, metadata: dict[str, str] | None = None, template: str | None = None
+        self,
+        state: SandboxState,
+        *,
+        metadata: dict[str, str] | None = None,
+        template: str | None = None,
+        snapshot_id: str | None = None,
+        resource: dict | None = None,
     ) -> dict:
         """Create one sandbox; preserve the handle in ``state.sandbox_obj``.
 
@@ -307,6 +322,11 @@ class SandboxManager(BaseSandboxManager):
         only, not an idempotency key). The OpenSandbox Server requires
         ``extensions.sandboxGroup`` -> a missing ``sandbox_group`` fails fast
         here with a clear error rather than a 400 at the SDK call.
+
+        ``snapshot_id`` (faststart restore path) restores the checkpoint
+        instead of booting an image: the SDK takes ``image=None`` with a
+        snapshot id. ``resource`` overrides the config's resource spec
+        per-call (faststart profiles); ``None`` keeps the configured one.
         """
         state.creation_metrics.status = BackendSandboxStatus.CREATING
         state.creation_metrics.submit_time = time.time()
@@ -321,11 +341,12 @@ class SandboxManager(BaseSandboxManager):
         try:
             sbx = self.submit(
                 Sandbox.create(
-                    resolved,
+                    None if snapshot_id else resolved,
+                    snapshot_id=snapshot_id,
                     timeout=timedelta(seconds=self.config.create_timeout),
                     env=None,
                     metadata=metadata,
-                    resource=self.config.resource,
+                    resource=resource if resource is not None else self.config.resource,
                     extensions={"sandboxGroup": self.config.sandbox_group},
                     connection_config=self._connection(),
                     skip_health_check=self.config.skip_health_check,
@@ -381,6 +402,56 @@ class SandboxManager(BaseSandboxManager):
 
     def _list_existing(self) -> list:
         return self.submit(self._list_existing_async())
+
+    # -------------------------------------------------- faststart scoped reaping
+    async def _cleanup_managed_async(self, tags: dict) -> int:
+        """Kill the live sandboxes whose metadata matches ``tags`` exactly.
+
+        Same pagination shape as ``_list_existing_async``, plus per-id kills
+        through the control plane (``kill_sandbox`` -- no attach, so paused
+        sandboxes die too). One metadata miss = one leaked sandbox: the caller
+        records the count.
+        """
+        manager = await SdkSandboxManager.create(connection_config=self._connection())
+        try:
+            listed: list = []
+            page = 1
+            page_size = 100
+            while True:
+                flt = SandboxFilter(states=list(_LIVE_STATES), metadata=dict(tags), page_size=page_size, page=page)
+                paged = await manager.list_sandbox_infos(flt)
+                listed.extend(paged.sandbox_infos)
+                if not paged.pagination.has_next_page:
+                    break
+                page += 1
+            killed = 0
+            for info in listed:
+                ext_id = getattr(info, "id", None)
+                if not ext_id:
+                    continue
+                try:
+                    await manager.kill_sandbox(ext_id)
+                    killed += 1
+                except Exception as exc:  # noqa: BLE001 -- best-effort reap, count what died
+                    logger.warning("cleanup_managed could not kill %s: %s", ext_id, exc)
+            return killed
+        finally:
+            await manager.close()
+
+    def cleanup_managed(self, tags) -> int:
+        """Scoped reap for faststart (ScopedCleanupCapable): kill only ``tags``-matching sandboxes."""
+        return self.submit(self._cleanup_managed_async(dict(tags)))
+
+    async def _delete_snapshot_async(self, snapshot_id: str) -> None:
+        manager = await SdkSandboxManager.create(connection_config=self._connection())
+        try:
+            await manager.delete_snapshot(snapshot_id)
+        finally:
+            await manager.close()
+
+    def delete_snapshot(self, snapshot_id: str) -> None:
+        """Delete one checkpoint (control plane; no sandbox handle involved)."""
+        self.submit(self._delete_snapshot_async(snapshot_id))
 
     def _external_id(self, listed: Any) -> str:
         return listed.id if hasattr(listed, "id") else str(listed)

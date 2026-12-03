@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from env_provider import CommandResult, CreationMetrics, EnvironmentProvider, SandboxInstance, SandboxStatus
+from env_provider import (
+    CommandResult,
+    CreationMetrics,
+    CreateProfile,
+    EnvironmentProvider,
+    SandboxInstance,
+    SandboxStatus,
+)
 
 
 class FakeProvider(EnvironmentProvider):
@@ -30,6 +37,15 @@ class FakeProvider(EnvironmentProvider):
 
     name = "fake"
 
+    # --- faststart capability semantics (the fake implements everything) ---
+    supported_profile_fields = frozenset({"template", "image", "resources"})
+    resources_supported = True
+    snapshot_kind = "memory"
+    restore_kind = "memory"
+    clone_kind = "cow"
+    pause_kind = "vm_suspend"
+    concurrent_restore_same_snapshot = True
+
     def __init__(
         self,
         count: int = 2,
@@ -44,6 +60,16 @@ class FakeProvider(EnvironmentProvider):
         self.prepare_env_calls = 0
         self.prepare_calls = 0
         self.save_ids_calls = 0
+        # --- faststart verb bookkeeping ---
+        self.snapshot_parent: dict[str, int] = {}  # snapshot ref -> source index
+        self._snapshots: dict[str, int] = {}  # live snapshot refs
+        self._snapshot_seq = 0
+        self.last_action = ""  # last lifecycle verb applied (rollback/pause/resume)
+        self.dispose_calls = 0
+
+    def metadata_of(self, index: int) -> dict[str, str] | None:
+        """The metadata a test / driver tagged ``create_one`` with (or None)."""
+        return self._meta_log.get(index)
 
     # --- lifecycle ---
     def create_all(self, *, templates: dict[int, str | None] | None = None) -> dict[int, SandboxInstance]:
@@ -73,17 +99,34 @@ class FakeProvider(EnvironmentProvider):
 
     # --- ephemeral lifecycle (exec_ephemeral mode; EphemeralCapable) ---
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
-        """Create a single in-memory sandbox on demand (exec_ephemeral mode)."""
+        """Create a single in-memory sandbox on demand.
+
+        ``profile.template or profile.image`` resolves the concrete template so
+        faststart profiles flow through unchanged. ``probe_ready=False`` returns
+        immediately with a CREATED (not READY) instance: the faststart driver
+        owns readiness probing, so the fake must not pre-bake it.
+        """
+        resolved = (profile.template or profile.image) if profile is not None else template
         self._meta_log[index] = dict(metadata) if metadata else None
         inst = SandboxInstance(
             id=f"fake-{index}",
             index=index,
-            ready=True,
+            ready=probe_ready,
             is_alive=True,
-            creation_metrics=CreationMetrics(status=SandboxStatus.READY),
-            template=template,
+            creation_metrics=CreationMetrics(
+                create_elapsed=0.001,
+                total_elapsed=0.002 if probe_ready else 0.0,
+                status=SandboxStatus.READY if probe_ready else SandboxStatus.CREATED,
+            ),
+            template=resolved,
         )
         self._instances[index] = inst
         return inst
@@ -104,11 +147,76 @@ class FakeProvider(EnvironmentProvider):
         via ``_slot_continuable`` -- but the fake must still model the real
         contract so the gap shows up in tests, not just in production.)
         """
+        self.dispose_calls += 1
         existing = self._instances.get(inst.index)
         if existing is None:
             return  # never created (aenv returns early here too; no inst mutation)
         existing.is_alive = False
         inst.is_alive = False
+
+    # --- checkpoint lifecycle (CheckpointCapable) ---
+    def snapshot(self, inst: SandboxInstance) -> str:
+        """Take a checkpoint of a running sandbox; the source keeps running."""
+        self._snapshot_seq += 1
+        ref = f"snap-{inst.index}-{self._snapshot_seq}"
+        self._snapshots[ref] = inst.index
+        self.snapshot_parent[ref] = inst.index
+        return ref
+
+    def create_from_snapshot(
+        self,
+        snapshot_ref: str,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Restore a checkpoint into a NEW sandbox (the source is untouched)."""
+        if snapshot_ref not in self._snapshots:
+            raise KeyError(snapshot_ref)
+        return self.create_one(index, profile=profile, metadata=metadata, probe_ready=probe_ready)
+
+    def delete_snapshot(self, snapshot_ref: str) -> None:
+        self._snapshots.pop(snapshot_ref, None)
+
+    def clone(
+        self,
+        inst: SandboxInstance,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Fork a running sandbox into a new one."""
+        return self.create_one(index, profile=profile, metadata=metadata, probe_ready=probe_ready)
+
+    # --- in-place revert / suspend (RollbackCapable / LifecycleCapable) ---
+    def rollback(self, inst: SandboxInstance, snapshot_ref: str) -> None:
+        if snapshot_ref not in self._snapshots:
+            raise KeyError(snapshot_ref)
+        self.last_action = "rollback"
+
+    def pause(self, inst: SandboxInstance) -> None:
+        inst.ready = False
+        self.last_action = "pause"
+
+    def resume(self, inst: SandboxInstance) -> None:
+        inst.ready = True
+        self.last_action = "resume"
+
+    # --- scoped cleanup (ScopedCleanupCapable) ---
+    def cleanup_managed(self, tags) -> int:
+        """Kill only the instances whose stored metadata matches every tag."""
+        killed = 0
+        for index, meta in list(self._meta_log.items()):
+            if meta and all(meta.get(key) == value for key, value in tags.items()):
+                inst = self._instances.get(index)
+                if inst is not None and inst.is_alive:
+                    inst.is_alive = False
+                    killed += 1
+        return killed
 
     # --- setup hooks (record calls so tests can assert wiring) ---
     def prepare_env(self) -> None:
