@@ -51,8 +51,13 @@ def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
     assert len(sandboxes) == 25  # header + 24 rows (sources count too)
     for column in ("sandbox_id", "create_sec", "usable_sec", "alive_sec", "cold_warm"):
         assert column in sandboxes[0]
-    # The overall summary.csv: every caliber's stats as columns.
+    # The overall summary.csv is slim: p50/p95/p99/avg per caliber.
     stats_header = (tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("api_min", "api_p50", "api_p95", "api_p99", "alive_p99"):
+    for column in ("api_p50", "api_p95", "api_p99", "api_avg", "alive_p99"):
         assert column in stats_header
+    assert "api_min" not in stats_header
     assert len((tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials
+    # stats.csv keeps the full percentile set (min/p90/max included).
+    full_header = (tmp_path / "stats.csv").read_text(encoding="utf-8").splitlines()[0]
+    for column in ("api_min", "api_p50", "api_p90", "api_p95", "api_p99", "api_avg", "api_max"):
+        assert column in full_header

@@ -1,9 +1,10 @@
 """faststart artifacts: two layers, all self-explanatory.
 
 Per batch (trial dir): ``ops.jsonl`` (raw truth, one row per timed call),
-``summary.json`` (this batch's summary -- flat min/p50/p90/p95/p99/avg/max for
-every caliber), ``sandboxes.csv`` (this batch's per-sandbox startup times).
-Run root: ``summary.csv`` (the overall summary -- one flat row per trial),
+``summary.json`` (this batch's slim summary -- p50/p95/p99/avg per caliber),
+``sandboxes.csv`` (this batch's per-sandbox rows).
+Run root: ``summary.csv`` (the overall summary, same slim schema),
+``stats.csv`` (the full percentile set: min/p50/p90/p95/p99/avg/max),
 ``sandboxes.csv`` (every sandbox of the run), ``report.txt`` (human summary).
 
 Every artifact is a projection of the per-call :class:`OpResult` rows and the
@@ -31,22 +32,24 @@ _CALIBERS = (
     ("alive", "sandbox_alive_sec"),  # creation -> kill (the sandbox's total execution time)
     ("dispose", "dispose_sec"),  # per-call recycle teardown (delete/kill after the timed window)
 )
-# The ONE summary schema: flat rows (summary.json), the run-root summary.csv and
-# the incremental rewrites all use this order. Identity first, then every
-# caliber's percentiles, then the test-window totals, counts/validity/metadata.
+# The main summary is deliberately slim: identity, then p50/p95/p99/avg per
+# caliber, then tps / counts / window totals -- the numbers people scan for.
+# The full percentile set (min/p90/max included) lives in stats.csv and
+# report.txt, so the main table never forces a 52-column horizontal scroll.
+_SUMMARY_PERCENTILES = ("p50", "p95", "p99", "avg")
 SUMMARY_COLUMNS = (
     "operation",
     "concurrency",
     "requests",
     "repeat",
     "template",
-    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
-    "total_sec",
-    "sec_per_sandbox",
+    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _SUMMARY_PERCENTILES),
     "tps",
     "attempted",
     "succeeded",
     "failed",
+    "total_sec",
+    "sec_per_sandbox",
     "setup_sec",
     "teardown_sec",
     "sandbox_count",
@@ -60,6 +63,16 @@ SUMMARY_COLUMNS = (
     "leak_risk",
     "valid",
     "invalid_reason",
+    "trial_dir",
+)
+# The full-percentile companion table (one row per trial, same identity).
+STATS_COLUMNS = (
+    "operation",
+    "concurrency",
+    "requests",
+    "repeat",
+    "template",
+    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
     "trial_dir",
 )
 
@@ -340,6 +353,34 @@ def write_trial_artifacts(
 
 
 # ---------------------------------------------------------------- run-root artifacts
+def flat_stats_row(summary: dict, trial_dir: str = "") -> dict:
+    """The full-percentile companion row: every caliber's min/p50/p90/p95/p99/avg/max."""
+    stats = _flat_stats(summary)
+    row = {
+        "operation": summary.get("operation"),
+        "concurrency": summary.get("concurrency"),
+        "requests": summary.get("requests"),
+        "repeat": summary.get("repeat"),
+        "template": summary.get("template"),
+        "trial_dir": trial_dir,
+    }
+    row.update(stats)
+    return {key: row.get(key) for key in STATS_COLUMNS}
+
+
+def write_stats_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
+    """stats.csv: one row per trial with the FULL percentile set per caliber.
+
+    summary.csv stays slim (p50/p95/p99/avg); this companion keeps min/p90/max
+    available in machine-readable form alongside report.txt.
+    """
+    rows = [flat_stats_row(summary, trial_dir=trial_dir) for summary, trial_dir in zip(summaries, trial_dirs)]
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=STATS_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
     """The run-root overall summary: one flat row per trial (SUMMARY_COLUMNS).
 

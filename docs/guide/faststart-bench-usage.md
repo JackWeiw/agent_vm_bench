@@ -31,7 +31,7 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-summary.csv (one row per trial; every caliber carries min/p50/p90/p95/p99/avg/max)
+summary.csv (one row per trial; slim: p50/p95/p99/avg per caliber; the full min/p90/max set is in stats.csv)
 operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
 create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
 pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 shows up
@@ -207,7 +207,8 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ```
 results/<run>/
-  summary.csv         <- THE overall summary: one flat row per trial (one schema)
+  summary.csv         <- THE overall summary: one slim row per trial (one schema)
+  stats.csv           <- same identity, FULL percentile set (min/p50/p90/p95/p99/avg/max)
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
   plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
@@ -221,9 +222,11 @@ results/<run>/
 ### summary.csv columns (all durations in seconds)
 
 - Identity: `operation`, `concurrency`, `requests`, `repeat`, `template`.
-- Performance, `min/p50/p90/p95/p99/avg/max` per caliber: `api_*` = the
+- Performance (slim, `p50/p95/p99/avg` per caliber): `api_*` = the
   operation's own API call; `usable_*` = creation → first probe success;
   `alive_*` = creation → kill; `dispose_*` = per-call recycle teardown.
+  The full `min/p50/p90/p95/p99/avg/max` set is in `stats.csv` (same identity
+  columns), so the main table never needs a 50-column horizontal scroll.
 - Window: `total_sec` = the TEST phase start-to-end (first request → end of the
   last wave; preparation and cleanup excluded); `sec_per_sandbox` =
   `total_sec / sandbox_count`; `tps` = succeeded / `total_sec`.

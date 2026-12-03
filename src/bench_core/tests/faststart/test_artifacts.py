@@ -7,7 +7,9 @@ import pytest
 
 from bench_core.faststart.artifacts import (
     _sandbox_rows,
+    flat_stats_row,
     flat_trial_row,
+    write_stats_csv,
     write_summary_csv,
     write_trial_artifacts,
 )
@@ -41,11 +43,12 @@ def test_write_trial_artifacts_writes_the_batch_trio(tmp_path):
     for name in ("ops.jsonl", "summary.json", "sandboxes.csv"):
         assert (tmp_path / name).exists(), name
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
-    # The batch summary is FLAT: every caliber's stats are top-level columns.
+    # The batch summary is the SLIM schema: p50/p95/p99/avg per caliber.
     assert summary["attempted"] == 5
     assert summary["api_p50"] == pytest.approx(0.3)
     assert summary["api_p99"] == pytest.approx(0.5)
     assert summary["usable_p50"] == pytest.approx(0.6)
+    assert "api_min" not in summary
     assert summary["valid"] is True
     # total_sec = the timed window only (phase=1.0; setup/teardown excluded).
     assert summary["total_sec"] == pytest.approx(1.0)
@@ -150,30 +153,31 @@ def test_flat_trial_row_carries_all_calibers():
     }
     row = flat_trial_row(summary, trial_dir="create/c4/r8/repeat-00")
     keys = list(row)
-    # Identity (incl. template) first, then every caliber's percentiles, then
-    # the test-window total and per-sandbox amortized time, then the rest.
+    # Identity first, then the slim percentile set (p50/p95/p99/avg) per
+    # caliber; min/p90/max live in stats.csv, not here.
     assert keys[:5] == ["operation", "concurrency", "requests", "repeat", "template"]
-    assert keys[5:12] == [
-        "api_min",
-        "api_p50",
-        "api_p90",
-        "api_p95",
-        "api_p99",
-        "api_avg",
-        "api_max",
-    ]
-    assert keys[33:35] == ["total_sec", "sec_per_sandbox"]
-    assert keys[35] == "tps"
+    assert keys[5:9] == ["api_p50", "api_p95", "api_p99", "api_avg"]
+    assert "api_min" not in row
+    assert "api_max" not in row
+    assert keys[9:13] == ["usable_p50", "usable_p95", "usable_p99", "usable_avg"]
+    tps_index = keys.index("tps")
+    assert tps_index > keys.index("dispose_avg")
+    assert keys.index("total_sec") > tps_index
     assert row["total_sec"] == 2.0
     assert row["sec_per_sandbox"] == 0.25
-    assert row["api_min"] == 0.1
-    assert "phase_wall_sec" not in row
     assert row["api_p50"] == 0.2
     assert row["api_p95"] == 0.35
     assert row["api_p99"] == 0.4
+    assert row["tps"] == 9.0
     assert row["usable_p50"] == 0.5
     assert row["alive_p99"] == 2.0
     assert row["trial_dir"] == "create/c4/r8/repeat-00"
+
+    stats = flat_stats_row(summary, trial_dir="create/c4/r8/repeat-00")
+    assert stats["api_min"] == 0.1
+    assert stats["api_p90"] == 0.3
+    assert stats["api_max"] == 0.4
+    assert stats["usable_p99"] == 0.9
 
 
 def test_write_summary_csv_is_the_overall_summary(tmp_path):
@@ -202,15 +206,23 @@ def test_write_summary_csv_is_the_overall_summary(tmp_path):
     write_summary_csv(tmp_path / "summary.csv", [summary], ["create/c2/r5/repeat-00"])
     text = (tmp_path / "summary.csv").read_text(encoding="utf-8")
     header = text.splitlines()[0]
-    # The overall summary: one row per trial with every caliber + the batch dir.
+    # The slim overall summary: identity, p50/p95/p99/avg per caliber, then
+    # tps/counts/window totals and the remaining metadata.
     assert "api_p99" in text and "alive_p50" in text and "trial_dir" in text
     assert "0.5" in text  # usable_p50 value from the sample summary
-    # Column order: identity (incl. template), every caliber's percentiles,
-    # then total/sec_per_sandbox/tps and the remaining metadata.
     assert header.startswith(
         "operation,concurrency,requests,repeat,template,"
-        "api_min,api_p50,api_p90,api_p95,api_p99,api_avg,api_max,usable_min"
+        "api_p50,api_p95,api_p99,api_avg,usable_p50,usable_p95,usable_p99,usable_avg,"
+        "alive_p50,alive_p95,alive_p99,alive_avg,dispose_p50,dispose_p95,dispose_p99,dispose_avg,"
+        "tps,attempted,succeeded,failed,total_sec"
     )
-    assert header.index("total_sec") > header.index("api_max")
-    assert header.index("tps") > header.index("total_sec")
+    assert "api_min" not in header
+    assert header.index("total_sec") > header.index("tps")
     assert header.endswith("trial_dir")
+
+    write_stats_csv(tmp_path / "stats.csv", [summary], ["create/c2/r5/repeat-00"])
+    stats_header = (tmp_path / "stats.csv").read_text(encoding="utf-8").splitlines()[0]
+    assert stats_header.startswith(
+        "operation,concurrency,requests,repeat,template," "api_min,api_p50,api_p90,api_p95,api_p99,api_avg,api_max"
+    )
+    assert stats_header.endswith("trial_dir")

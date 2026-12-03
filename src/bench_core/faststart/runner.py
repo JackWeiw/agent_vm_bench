@@ -21,6 +21,7 @@ from pathlib import Path
 from bench_core.faststart.artifacts import (
     write_report,
     write_sandboxes_csv,
+    write_stats_csv,
     write_summary_csv,
     write_trial_artifacts,
 )
@@ -145,6 +146,7 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
         try:
             write_sandboxes_csv(out / "sandboxes.csv", sandbox_rows)
             write_summary_csv(out / "summary.csv", summaries, trial_dirs)
+            write_stats_csv(out / "stats.csv", summaries, trial_dirs)
             write_report(out / "report.txt", summaries, matrix)
         except Exception:  # noqa: BLE001 -- a flush failure must not mask the trial outcome
             logger.exception("incremental artifact flush failed")

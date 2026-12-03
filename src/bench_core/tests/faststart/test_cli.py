@@ -130,7 +130,7 @@ def test_full_fake_run_writes_all_artifacts(tmp_path):
     out = tmp_path / "out-full"
     rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
     assert rc == 0
-    for name in ("summary.csv", "sandboxes.csv", "report.txt", "plan.json"):
+    for name in ("summary.csv", "stats.csv", "sandboxes.csv", "report.txt", "plan.json"):
         assert (out / name).exists(), name
     ops = list((out / "create").rglob("ops.jsonl"))
     assert len(ops) == 1

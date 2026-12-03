@@ -31,7 +31,7 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-summary.csv（每 trial 一行；每个口径都有 min/p50/p90/p95/p99/avg/max）
+summary.csv（每 trial 一行；精简版：每个口径的 p50/p95/p99/avg；完整 min/p90/max 在 stats.csv）
 operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
 create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
 pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 可见
@@ -207,7 +207,8 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ```
 results/<run>/                          ← run 根（整体）
-  summary.csv         ← 整体总结：每 trial 一行（唯一 schema）
+  summary.csv         ← 整体总结：每 trial 一行（精简 schema）
+  stats.csv           ← 同样标识列 + 完整分位集（min/p50/p90/p95/p99/avg/max）
   sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
   report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
   plan.json           ← 展开后的 trial 列表
@@ -221,9 +222,10 @@ results/<run>/                          ← run 根（整体）
 ### summary.csv 列字典（所有时长单位：秒）
 
 - 标识：`operation`、`concurrency`、`requests`、`repeat`、`template`。
-- 性能（每个口径各有 `min/p50/p90/p95/p99/avg/max`）：`api_*`=操作本身的 API
+- 性能（精简版，每个口径 `p50/p95/p99/avg`）：`api_*`=操作本身的 API
   调用；`usable_*`=创建→探测首次成功；`alive_*`=创建→销毁；`dispose_*`=逐请求
-  回收耗时。
+  回收耗时。完整 `min/p50/p90/p95/p99/avg/max` 在 `stats.csv`（标识列相同），
+  主表不用横向滚动 50 列。
 - 窗口：`total_sec`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
   不计入）；`sec_per_sandbox`=`total_sec / sandbox_count`；`tps`=成功数 / `total_sec`。
 - 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_sec`（准备）、
