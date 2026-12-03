@@ -4,6 +4,21 @@
 
 How it relates to the repo's other two workloads: `bench-core` runs task streams on a fixed fleet, `oversub-bench` sweeps replay trajectories under oversubscription, and `faststart-bench` is the third shape — **one measured unit is a single lifecycle API call**, the load is a request queue with a concurrency gradient. They are independent; faststart touches none of the kernel spine.
 
+**Mental model**: one trial = operation × template × concurrency × requests × repeat (multi_image: images × replicas). One run produces `summary.csv` (slim: p50/p95/p99/avg), `stats.csv` (full percentiles + `total_s`), `sandboxes.csv` (per-sandbox ledger), `ops.jsonl` (per-call truth) and `report.txt` (human summary).
+
+**Contents**
+
+1. Quick start
+2. The test ladder
+3. The eight operations
+4. Suite YAML anatomy
+5. CLI flags
+6. Reading the results
+7. Running against real providers
+8. Isolation and verification
+9. Known limitations
+10. Extending
+
 ---
 
 ## 1. Quick start (3 commands)
@@ -23,7 +38,7 @@ faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-roo
 faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
 ```
 
-What lands in `results/fs-aenv/` (real numbers from the 2026-12-01 live run):
+What lands in `results/fs-aenv/` (real numbers from the 2026-12-01 live run; the samples below show only the core columns — the full column dictionary is in §6):
 
 ```
 sandboxes.csv (10 real sandboxes, 3 rows shown)
@@ -65,7 +80,7 @@ Before scaling, run `--estimate`: it prints the trial count, live peak, and tota
 | Operation | In one sentence | Requires |
 |---|---|---|
 | `create` | Create the same template/image repeatedly; measure creation latency and throughput | EphemeralCapable |
-| `multi_image` | Boot **many different images** at once in cold/warm waves; measure image distribution and caching | `image_list_file` / `image_pattern` |
+| `multi_image` | Boot **many different images**: cold/warm waves (`schedule: waves`) or one concurrency-bounded queue (`schedule: flat`); measure image distribution and caching | `image_list_file` / `image_pattern` |
 | `snapshot` | Checkpoint a running sandbox | CheckpointCapable |
 | `restore` | Boot a NEW sandbox from a checkpoint | CheckpointCapable |
 | `rollback` | Revert a running sandbox in place | RollbackCapable |
@@ -73,19 +88,19 @@ Before scaling, run `--estimate`: it prints the trial count, live peak, and tota
 | `pause` | Suspend a sandbox (frees memory), optionally dwell N seconds | LifecycleCapable |
 | `resume` | Resume a suspended sandbox | LifecycleCapable |
 
-Unsupported operations are **skipped automatically** (WARNING; `--strict` fails instead) — no manual exclusion needed. What each backend can actually measure today:
+Unsupported operations are **skipped automatically** (WARNING; `--strict` fails instead) — no manual exclusion needed. What each backend can actually measure today (credentials / endpoints / template settings for each provider live in §7 — not repeated here):
 
-| Provider | Operations | What to prepare |
-|---|---|---|
-| fake | all 8 | nothing (Tier 0) |
-| aenv (this host :8000, live-verified) | create, snapshot, restore, clone, pause, resume, multi_image | key in `~/.e2b/config.json`; template = the template **name** registered on the server (`GET /templates` -> `names`; this deployment: `swerebench-arm64-aftership-clickhouse-sql-parser`) |
-| aenv-go (gitcode mainline, **live-verified**) | same as aenv (through the Go worker) | build the Go worker: `bash go-client/build.sh` (needs go ≥1.22, installed at /usr/local/go on this host) |
-| sandboxsched | create, snapshot, restore, pause, resume, multi_image | a reachable OpenSandbox server (`domain:`), `sandbox_group`, real image refs; SDK `opensandbox==1.2.0` |
-| docker | create, multi_image | the image locally (fetch-image pipeline); SDK `docker` |
-| e2b (cloud) | create | a real access token |
-| cubesandbox | create, pause, resume | `pip install '.[cubesandbox]'` |
+| Provider | Operations |
+|---|---|
+| fake | all 8 |
+| aenv (this host :8000, live-verified) | create, snapshot, restore, clone, pause, resume, multi_image |
+| aenv-go (gitcode mainline, **live-verified**) | same as aenv (through the Go worker) |
+| sandboxsched | create, snapshot, restore, pause, resume, multi_image |
+| docker | create, multi_image |
+| e2b (cloud) | create |
+| cubesandbox | create, pause, resume |
 
-Note: `rollback` is **declared by no backend today** (aenv restores by booting a new sandbox from the checkpoint; `clone` is declared by aenv/aenv-go via fork) — a capability is only declared once its SDK call names are verified (an unverified claim would label latencies wrongly), so the matrix skips it for now.
+Note: `rollback` is still **declared by no backend today**; `clone` is declared by aenv/aenv-go via fork. A capability is only declared once its SDK call names are verified (an unverified claim would label latencies wrongly), so the matrix skips rollback for now. xlsx export and the vm-monitor bracket remain reserved follow-ups.
 
 ### Configuration examples (copy into a suite)
 
@@ -134,7 +149,7 @@ operations:
     hold_sec: 10
 ```
 
-`grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. multi_image pairs `concurrency` with `replicas` the same way (requests then = images × replicas). Without a lists-bearing partner `grid` has no effect.
+`grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. multi_image pairs `concurrency` with `replicas` the same way (requests then = images × replicas). multi_image also chooses its dispatch shape: `schedule: flat` (one concurrency-bounded queue, as in the example) or `schedule: waves` (wave 0 cold, later waves warm).
 
 Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified; all 8 operations are enabled, multi_image reads `config/faststart/images.txt`). `results/` is local scratch — never commit it.
 
@@ -142,8 +157,10 @@ Shipped suites (both **self-contained** — ALL provider connection blocks live 
 
 ## 4. Suite YAML anatomy
 
+Read top-to-bottom: a minimal runnable suite first, advanced knobs after the operations.
+
 ```yaml
-# the provider connection block lives directly in the suite (recommended):
+# ---- 1) minimal runnable suite: provider block + provider + operations ----
 aenv:
   template: "swerebench-arm64-aftership-clickhouse-sql-parser"   # template NAME (GET /templates -> names, see §7)
   env:
@@ -158,6 +175,19 @@ base_config: null                          # optional external YAML with provide
 templates: null                            # optional template axis, e.g. ["t1", "t2"]:
                                            #   each non-multi_image trial pins one template
 
+operations:
+  create:
+    concurrency: [1, 10]
+    requests: [20]
+  multi_image:
+    - image_list_file: images.txt
+      replicas: [1, 2]
+      concurrency: [2]
+      schedule: flat                       # flat | waves (default waves)
+```
+
+```yaml
+# ---- 2) advanced knobs (defaults are fine; keep them after operations) ----
 readiness:                                 # the DRIVER's readiness probe (providers never poll internally)
   enabled: true                            # false = no probe (usable_sec recorded as fallback)
   interval_start_ms: 50                    # first probe delay
@@ -202,10 +232,14 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 | Flag | Effect |
 |---|---|
+| `--provider NAME` | override the suite's `provider:` |
+| `--isolation auto\|process\|inprocess` | override the suite's `isolation:` |
+| `--output-root DIR` | run output directory (default `results/faststart/run-<timestamp>`) |
+| `--log-level {debug,info,warning}` | driver + child log verbosity |
 | `--operations / --concurrency` | two orthogonal filters, run the intersection |
 | `--repeats N` | repeat every whole trial N times (overrides the suite) |
 | `--estimate` | print size/live-peak/request total, then exit — no backend calls |
-| `--dry-run` | validate + expand the plan + write plan.json, then exit — no backend calls |
+| `--dry-run` | validate + expand the plan, PRINT the plan table, write plan.json + report.txt, then exit — no backend calls |
 | `--max-live N` | refuse to run when the estimated live peak exceeds N |
 | `--cooldown-sec S` | calm-down after each trial's teardown, before the next trial (overrides the suite's `cooldown_sec`) |
 | `--strict` | unsupported OPERATIONS fail the run; the default skips them with a WARNING. Boot fields (template/image/resources) the provider cannot honor are always fatal — a benchmark must not silently measure a different shape |
@@ -219,65 +253,45 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ## 6. Reading the results
 
+All durations are in seconds; every duration column in the CSVs ends in `_s`. One run produces two summary tables (`summary.csv` slim, `stats.csv` full), the per-sandbox ledger (`sandboxes.csv`), the per-call truth (`ops.jsonl`) and a human report (`report.txt`).
+
+### Common questions (start here)
+
+- "**What is the p99**" -> `summary.csv`: `api_p99_s` / `usable_p99_s` / `alive_p99_s` (full set incl. min/p90/max in `stats.csv`).
+- "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_s`/`usable_s`/`alive_s`/`cold_warm`/`kill_status`.
+- "**How long did the test phase take**" -> `total_s` (in both summary.csv and stats.csv). Preparation (`setup_s`) runs before it, cleanup (`teardown_s`) after it; per-call disposal is kept out of `api_*_s`.
+- "**Cost per sandbox**" -> `s_per_sandbox` = `total_s / sandbox_count`.
+- "**Drill into one call**" -> join `sandbox_id` into the batch's `ops.jsonl`; each row records its boot source (`template` or `image`).
+- "**Cold vs warm**" -> `schedule: waves` marks wave 0 `cold` in `cold_warm`; `schedule: flat` leaves it blank (no wave semantics).
+
+### Files
+
 ```
 results/<run>/
-  summary.csv         <- THE overall summary: one slim row per trial (one schema)
-  stats.csv           <- same identity, FULL percentile set (min/p50/p90/p95/p99/avg/max) + total_s
-  sandboxes.csv       <- every sandbox of the run (concatenated from batches)
-  report.txt          <- human summary + [flags] risk markers
-  plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
+  summary.csv         <- slim per-trial summary (identity + p50/p95/p99/avg + tps/counts/totals)
+  stats.csv           <- same identity + FULL percentiles + total_s
+  sandboxes.csv       <- every sandbox of the run (per-sandbox ledger)
+  report.txt          <- human summary: per-trial percentile blocks + [flags]
+  plan.json           <- the expanded plan (dry-run writes plan.json + report.txt only)
   <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   <- batch dir
-    summary.json       <- this batch's FULL row: every percentile (IPC truth;
-                       <-   the parent projects summary.csv/stats.csv from it)
-    sandboxes.csv      <- this batch per-sandbox rows
+    summary.json       <- FULL row (IPC truth; the parent projects summary.csv/stats.csv)
+    sandboxes.csv      <- this batch's per-sandbox rows
     ops.jsonl          <- the single source of truth: one row per timed call
     driver.log         <- child stdout/stderr (process-isolated trials only)
 ```
 
-### summary.csv columns (all durations in seconds; every duration column ends in `_s`)
+### summary.csv / stats.csv columns
 
-- Identity: `operation`, `concurrency`, `requests`, `repeat`, `template`,
-  `body_index`, `trial_id` (body/trial id are part of the identity because a
-  multi-body or template-axis suite can share every other identity value).
-- Performance (slim, `p50/p95/p99/avg` per caliber): `api_*_s` = the
-  operation's own API call; `usable_*_s` = creation → first probe success;
-  `alive_*_s` = creation → kill; `dispose_*_s` = per-call recycle teardown.
-  The full `min/p50/p90/p95/p99/avg/max` set is in `stats.csv` (same identity
-  columns, plus `total_s`), so the main table never needs a 50-column
-  horizontal scroll.
-- Window: `total_s` = the TEST phase start-to-end (first request → end of the
-  last wave; preparation and cleanup excluded); `s_per_sandbox` =
-  `total_s / sandbox_count`; `tps` = succeeded / `total_s`.
-- Counts / validity / metadata: `attempted`, `succeeded`, `failed`, `setup_s`
-  (prepare), `teardown_s` (cleanup), `sandbox_count`, `probe_count`,
-  `probe_s_sum`, `dispose_error_count`, `usable_native_count`,
-  `usable_fallback_count`, `usable_native_fraction`, `scoped_cleanup`,
-  `leak_risk`, `valid`, `invalid_reason`, `trial_dir`.
+Identity (both tables): `operation`, `concurrency`, `requests`, `repeat`, `template`, `body_index`, `trial_id`.
 
-### sandboxes.csv columns
+- `summary.csv` performance: slim `p50/p95/p99/avg` per caliber — `api_*_s` (the operation's own API call), `usable_*_s` (creation → first probe success), `alive_*_s` (creation → kill), `dispose_*_s` (per-call recycle teardown).
+- `stats.csv` performance: the FULL `min/p50/p90/p95/p99/avg/max` set for the same calibers, plus `total_s`.
+- Both: `total_s` = TEST phase start-to-end (preparation and cleanup excluded), `s_per_sandbox` = `total_s / sandbox_count`, `tps` = succeeded / `total_s`; counts/validity/metadata: `attempted`, `succeeded`, `failed`, `setup_s`, `teardown_s`, `sandbox_count`, `probe_count`, `probe_s_sum`, `dispose_error_count`, `usable_native_count`/`usable_fallback_count`/`usable_native_fraction`, `scoped_cleanup`, `leak_risk`, `valid`, `invalid_reason`, `trial_dir`.
 
-Identity/context first: `operation`, `concurrency`, `repeat`, `body_index`,
-`trial_id`, `sandbox_id`, `origin` (prepare/request/verify), `template`, `image`,
-`replica`, `wave`, `cold_warm`; then performance `create_s` (the API time of
-the operation that PRODUCED the sandbox -- create, or restore/clone/resume),
-`usable_s`, `alive_s`; then `created_at`, `killed_at`,
-`probe_count`, `op_status`, `kill_status` (`ok` / `error` / `open` /
-`abandoned`).
+### sandboxes.csv columns (the per-sandbox ledger)
 
-### Common questions
-
-- "**What is the p99**" -> `summary.csv`: `api_p99_s` / `usable_p99_s` / `alive_p99_s`.
-- "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch):
-  `create_s`/`usable_s`/`alive_s`/`cold_warm`/`kill_status`.
-- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_s`. Preparation
-  (`setup_s`, e.g. source sandboxes/snapshots) runs before the start and
-  `teardown_s` (cleanup/reaping) after the end -- both are recorded separately
-  and never inside `total_s`, same as per-call disposal is kept out of `api_*_s`.
-- "**Cost per sandbox**" -> `s_per_sandbox` = `total_s / sandbox_count`.
-- "**Drill into one call**" -> join the `sandbox_id` into the batch's
-  `ops.jsonl`; each row records its boot source (`template` or `image`).
-- "**Cold vs warm**" -> `waves` schedule marks wave 0 `cold` in `cold_warm`;
-  `schedule: flat` leaves it blank (no wave semantics).
+Every sandbox the run created gets one row — this table answers "which sandbox, how fast, did it die?":
+`operation`, `concurrency`, `repeat`, `body_index`, `trial_id`, `sandbox_id`, `origin` (prepare/request/verify), `template`, `image`, `replica`, `wave`, `cold_warm`, then `create_s` (the API time of the operation that PRODUCED it — create, or restore/clone/resume), `usable_s`, `alive_s`, then `created_at`, `killed_at`, `probe_count`, `op_status`, `kill_status`. One sandbox id = one row: a failed kill is updated in place by the teardown retry; `kill_status=open` means teardown could not reap it, `abandoned` means kill workers were still running when teardown gave up.
 
 ### "Numbers look off" checklist
 
@@ -289,18 +303,6 @@ the operation that PRODUCED the sandbox -- create, or restore/clone/resume),
 | `api_p99_s` >> `api_p50_s` | cold wave or backend tail latency | `cold_warm`, per-sandbox rows |
 | tps barely rises with concurrency | client saturation or too few requests | compare trials / `--estimate` |
 | numbers differ from a plain run | verify on, recycle on, or too short cooldown | suite settings, report |
-
-### The sandbox ledger (per-sandbox execution times)
-
-`sandboxes.csv` is a first-class artifact, not a footnote: every sandbox
-the run created gets one row with its full execution window --
-`sandbox_id`, `origin` (prepare/request/verify), `created_at`/`killed_at`,
-`alive_s` (creation -> kill), plus the producing call's `create_s` /
-`usable_s` and `kill_status`. One sandbox id = one row: a failed kill is
-updated in place by the teardown retry. Sandboxes teardown could not kill
-still appear with `kill_status=open`, and a teardown timeout with kill
-workers still running marks them `abandoned`, so a leaked sandbox is visible
-instead of vanishing.
 
 Timing calibers (never mixed): `api_sec` = the bare provider call (CSV
 columns are `api_*_s`, seconds); `usable_sec` = the driver probe's first

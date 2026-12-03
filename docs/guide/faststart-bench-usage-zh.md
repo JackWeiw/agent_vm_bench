@@ -4,6 +4,21 @@
 
 与仓库里另外两类负载的关系：`bench-core` 是"固定舰队跑任务流"，`oversub-bench` 是 replay 轨迹的超分扫描，`faststart-bench` 是第三类——**每次测量一个启停 API 调用**，负载是"请求队列 + 并发梯度"。三者互不依赖，faststart 不改内核脊柱。
 
+**心智模型**：一个 trial = operation × template × concurrency × requests × repeat（multi_image 为 镜像 × replicas）。一次 run 产出 `summary.csv`（精简：p50/p95/p99/avg）、`stats.csv`（完整分位 + `total_s`）、`sandboxes.csv`（每沙箱台账）、`ops.jsonl`（逐调用真相）和 `report.txt`（人读摘要）。
+
+**目录**
+
+1. 快速开始
+2. 测试阶梯
+3. 八个操作
+4. suite YAML 结构
+5. 命令行参数
+6. 结果怎么看
+7. 对接真实后端
+8. 隔离与正确性校验
+9. 已知限制
+10. 扩展
+
 ---
 
 ## 1. 快速开始（3 条命令）
@@ -23,7 +38,7 @@ faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-roo
 faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
 ```
 
-跑完 `results/fs-aenv/` 里就是实测数据（2026-12-01 真机样例）：
+跑完 `results/fs-aenv/` 里就是实测数据（2026-12-01 真机样例；下面只是核心列节选，完整列字典见第 6 节）：
 
 ```
 sandboxes.csv（10 个真实沙箱，节选 3 行）
@@ -65,7 +80,7 @@ create  c=1  ok=4/4 tps=6.827 valid=True
 | 操作 | 一句话 | 需要 provider 支持 |
 |---|---|---|
 | `create` | 反复创建同一模板/镜像，测创建 API 的时延和吞吐 | 基础能力 |
-| `multi_image` | 一次拉起**大量不同镜像**，按冷/热波次，测镜像分发与缓存 | `image_list_file` / `image_pattern` |
+| `multi_image` | 一次拉起**大量不同镜像**：冷/热波次（`schedule: waves`）或按并发限流的一次性队列（`schedule: flat`），测镜像分发与缓存 | `image_list_file` / `image_pattern` |
 | `snapshot` | 对运行中的沙箱打检查点 | CheckpointCapable |
 | `restore` | 从检查点**新建**沙箱 | CheckpointCapable |
 | `rollback` | 把运行中沙箱**原地**回退到检查点 | RollbackCapable |
@@ -73,19 +88,19 @@ create  c=1  ok=4/4 tps=6.827 valid=True
 | `pause` | 挂起沙箱（省内存），可保持 N 秒 | LifecycleCapable |
 | `resume` | 恢复已挂起的沙箱 | LifecycleCapable |
 
-provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则直接报错退出），不用手工排除。当前各后端实际支持：
+provider 不支持的操作会被**自动跳过**（打 WARNING；`--strict` 则直接报错退出），不用手工排除。当前各后端实际支持（各 provider 的凭证/端点/模板配置统一见第 7 节，这里不重复）：
 
-| provider | 可测的操作 | 要准备什么 |
-|---|---|---|
-| fake | 全部 8 个 | 无（Tier 0） |
-| aenv（本机 :8000，已实测） | create、snapshot、restore、clone、pause、resume、multi_image | key 在 `~/.e2b/config.json`；模板用服务端注册的模板名字（`GET /templates` 的 `names`；本机为 `swerebench-arm64-aftership-clickhouse-sql-parser`） |
-| aenv-go（仅 gitcode 主线，**已实测**） | 同 aenv（经 Go worker） | 编译 Go worker：`bash go-client/build.sh`（需 go ≥1.22，本机已装 `/usr/local/go`） |
-| sandboxsched | create、snapshot、restore、pause、resume、multi_image | OpenSandbox 服务器地址（`domain:`）、`sandbox_group`、真实镜像引用；SDK `opensandbox==1.2.0` |
-| docker | create、multi_image | 本地有镜像（fetch-image 流水线）；SDK `docker` |
-| e2b（云） | create | 真实 access token |
-| cubesandbox | create、pause、resume | `pip install '.[cubesandbox]'` |
+| provider | 可测的操作 |
+|---|---|
+| fake | 全部 8 个 |
+| aenv（本机 :8000，已实测） | create、snapshot、restore、clone、pause、resume、multi_image |
+| aenv-go（仅 gitcode 主线，**已实测**） | 同 aenv（经 Go worker） |
+| sandboxsched | create、snapshot、restore、pause、resume、multi_image |
+| docker | create、multi_image |
+| e2b（云） | create |
+| cubesandbox | create、pause、resume |
 
-注意：`rollback` 目前**没有任何后端声明**（aenv 的 restore 是从检查点新起沙箱；`clone` 已由 aenv/aenv-go 通过 fork 声明）——能力只在 SDK 调用名核实后才声明（未核实的声明会给出错误的时延标签），所以 rollback 现阶段会被矩阵跳过。
+注意：`rollback` 目前**仍没有任何后端声明**；`clone` 已由 aenv/aenv-go 通过 fork 声明。能力只在 SDK 调用名核实后才声明（未核实的声明会给出错误的时延标签），所以 rollback 现阶段会被矩阵跳过；xlsx 导出与 vm-monitor 支架为预留后续。
 
 ### 配置示例（每个操作一段，可直接抄进 suite）
 
@@ -132,7 +147,7 @@ operations:
     hold_sec: 10
 ```
 
-`grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。multi_image 的 `grid` 是拿 `concurrency` 与 `replicas`（同样支持列表）配对（requests = 镜像数 × replicas）。
+`grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。multi_image 的 `grid` 是拿 `concurrency` 与 `replicas`（同样支持列表）配对（requests = 镜像数 × replicas）；multi_image 还有调度形态：`schedule: flat`（一个并发受限队列，示例用的就是它）或 `schedule: waves`（wave 0 冷、后续波热）。
 
 内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测；8 个操作全部启用，multi_image 读 `config/faststart/images.txt`）。`results/` 是本地产物目录，不要提交。
 
@@ -140,8 +155,10 @@ operations:
 
 ## 4. suite YAML 结构
 
+按"先能跑，再高级"阅读：先是最小可跑 suite，`readiness`/`timeouts`/`verification` 放在 operations 之后。
+
 ```yaml
-# provider 连接块直接写在 suite 里（推荐，一个文件自包含）：
+# ---- 1) 最小可跑：provider 块 + provider + operations ----
 aenv:
   template: "swerebench-arm64-aftership-clickhouse-sql-parser"   # 模板名字（GET /templates 的 names，见第 7 节）
   env:
@@ -153,9 +170,21 @@ isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # 每个 trial 回收后、下一个开始前的 calm-down（秒）
 max_live: null                             # 估算存活峰值超限就 fail-fast
 base_config: null                          # 可选：外部 YAML 里放 provider 连接块；本文件同名块优先
-templates: null                            # 可选：模板轴，如 ["t1", "t2"]——非 multi_image
-                                           #   的每个 trial 固定一个模板
+templates: null                            # 可选：模板轴，如 ["t1", "t2"]
 
+operations:
+  create:
+    concurrency: [1, 10]
+    requests: [20]
+  multi_image:
+    - image_list_file: images.txt
+      replicas: [1, 2]
+      concurrency: [2]
+      schedule: flat                       # flat | waves（默认 waves）
+```
+
+```yaml
+# ---- 2) 高级旋钮（都有默认值，可省略；按你的习惯放在 operations 之后）----
 readiness:                                 # 驱动自己的就绪探测（provider 一律不做内部等待）
   enabled: true                            # false = 不做探测（usable_sec 记 fallback）
   interval_start_ms: 50                    # 首次探测间隔
@@ -200,10 +229,14 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 | 参数 | 作用 |
 |---|---|
+| `--provider NAME` | 覆盖 suite 里的 `provider:` |
+| `--isolation auto\|process\|inprocess` | 覆盖 suite 里的 `isolation:` |
+| `--output-root DIR` | run 产物目录（默认 `results/faststart/run-<时间戳>`） |
+| `--log-level {debug,info,warning}` | 驱动与子进程日志级别 |
 | `--operations / --concurrency` | 两个正交过滤器，只跑交集 |
 | `--repeats N` | 整 trial 重复 N 次（覆盖 suite 里的 repeats） |
 | `--estimate` | 打印规模/live 峰值/总请求数后退出，不碰后端 |
-| `--dry-run` | 校验 + 展开计划 + 写 plan.json 后退出，不碰后端 |
+| `--dry-run` | 校验 + 展开计划，打印计划表并写 plan.json + report.txt 后退出，不碰后端 |
 | `--max-live N` | 估算存活峰值 > N 直接拒绝（保护后端） |
 | `--cooldown-sec S` | 每个 trial 回收后、下一个开始前的 calm-down 秒数（覆盖 suite 的 `cooldown_sec`） |
 | `--strict` | 不支持的操作直接失败；默认是跳过并 WARNING。provider 不支持的启动字段（template/image/resources）一律直接失败——benchmark 不能悄悄测成别的 shape |
@@ -217,59 +250,43 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ## 6. 结果怎么看
 
-**两层结构**：run 根目录放整体总结，每个批次目录放本批的明细。
+所有时长单位都是秒，CSV 的时长列统一 `_s` 后缀。一次 run 产出两张汇总表（`summary.csv` 精简、`stats.csv` 完整）、每沙箱台账（`sandboxes.csv`）、逐调用真相（`ops.jsonl`）和人读报告（`report.txt`）。
+
+### 常见问题（先看这里）
+
+- "**p99 是多少**" → `summary.csv` 的 `api_p99_s` / `usable_p99_s` / `alive_p99_s`（完整 min/p90/max 在 `stats.csv`）。
+- "**某个沙箱发生了什么**" → `sandboxes.csv`：`create_s`/`usable_s`/`alive_s`/`cold_warm`/`kill_status`。
+- "**测试阶段花了多久**" → `total_s`（summary.csv 与 stats.csv 都有）。准备阶段（`setup_s`）在它之前、回收（`teardown_s`）在它之后；逐调用回收不计入 `api_*_s`。
+- "**单沙箱均摊**" → `s_per_sandbox` = `total_s / sandbox_count`。
+- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` join；每行记录启动来源 template/image）。
+- "**冷/热对比**" → `schedule: waves` 下 wave 0 记 `cold`；`schedule: flat` 下 `cold_warm` 留空（无波次语义）。
+
+### 文件
 
 ```
-results/<run>/                          ← run 根（整体）
-  summary.csv         ← 整体总结：每 trial 一行（精简 schema）
-  stats.csv           ← 同样标识列 + 完整分位集（min/p50/p90/p95/p99/avg/max）+ total_s
-  sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
-  report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
-  plan.json           ← 展开后的 trial 列表
-  <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   ← 批次目录（b=body 序号，t=模板轴序号）
-    summary.json       ← 本批 FULL 行：完整分位（子进程→父进程的 IPC 真相；
-                       ←   父进程据此投影 summary.csv / stats.csv）
+results/<run>/                          ← run 根
+  summary.csv         ← 精简汇总：identity + p50/p95/p99/avg + tps/计数/窗口
+  stats.csv           ← 同样 identity + 完整分位 + total_s
+  sandboxes.csv       ← 每沙箱台账（本 run 全部沙箱）
+  report.txt          ← 人读摘要：每 trial 分位行 + [flags]
+  plan.json           ← 展开后的 trial 列表（dry-run 只写 plan.json + report.txt）
+  <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   ← 批次目录
+    summary.json       ← 本批 FULL 行（IPC 真相；父进程据此投影两张汇总表）
     sandboxes.csv      ← 本批每沙箱行
-    ops.jsonl          ← 唯一真相源：每次调用一行（含 sandbox_id）
+    ops.jsonl          ← 每次调用一行（唯一真相源）
     driver.log         ← 子进程 stdout/stderr（仅 process 隔离）
 ```
 
-### summary.csv 列字典（所有时长单位：秒；时长列统一 `_s` 后缀）
+### summary.csv / stats.csv 列字典（所有时长单位：秒）
 
-- 标识：`operation`、`concurrency`、`requests`、`repeat`、`template`、
-  `body_index`、`trial_id`（多 body / 模板轴下其他标识可能完全相同，body/trial id
-  属于标识的一部分）。
-- 性能（精简版，每个口径 `p50/p95/p99/avg`）：`api_*_s`=操作本身的 API
-  调用；`usable_*_s`=创建→探测首次成功；`alive_*_s`=创建→销毁；`dispose_*_s`=逐请求
-  回收耗时。完整 `min/p50/p90/p95/p99/avg/max` 在 `stats.csv`（标识列相同），
-  主表不用横向滚动 50 列；`stats.csv` 的标识列相同，另带 `total_s`。
-- 窗口：`total_s`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
-  不计入）；`s_per_sandbox`=`total_s / sandbox_count`；`tps`=成功数 / `total_s`。
-- 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_s`（准备）、
-  `teardown_s`（回收）、`sandbox_count`、`probe_count`、`probe_s_sum`、
-  `dispose_error_count`、`usable_native_count`、`usable_fallback_count`、
-  `usable_native_fraction`、`scoped_cleanup`、`leak_risk`、`valid`、
-  `invalid_reason`、`trial_dir`。
+- 两张表的 identity：`operation`、`concurrency`、`requests`、`repeat`、`template`、`body_index`、`trial_id`。
+- `summary.csv` 性能列（精简，每口径 `p50/p95/p99/avg`）：`api_*_s`=操作本身的 API 调用；`usable_*_s`=创建→探测首次成功；`alive_*_s`=创建→销毁；`dispose_*_s`=逐请求回收耗时。
+- `stats.csv` 性能列：同样的口径 + 完整 `min/p50/p90/p95/p99/avg/max`，另带 `total_s`。
+- 两张表共有：`total_s`=测试阶段从开始到结束（准备/回收不计入）；`s_per_sandbox`=`total_s / sandbox_count`；`tps`=成功数 / `total_s`；计数/有效性/元数据 `attempted`、`succeeded`、`failed`、`setup_s`、`teardown_s`、`sandbox_count`、`probe_count`、`probe_s_sum`、`dispose_error_count`、`usable_native_count`/`usable_fallback_count`/`usable_native_fraction`、`scoped_cleanup`、`leak_risk`、`valid`、`invalid_reason`、`trial_dir`。
 
-### sandboxes.csv 列字典
+### sandboxes.csv 列字典（每沙箱台账）
 
-先标识/上下文：`operation`、`concurrency`、`repeat`、`body_index`、`trial_id`、
-`sandbox_id`、`origin`（prepare/request/verify）、`template`、`image`、`replica`、
-`wave`、`cold_warm`；再性能列 `create_s`（产生该沙箱的操作的 API 时间——create，
-或 restore/clone/resume）、`usable_s`、`alive_s`；最后 `created_at`、`killed_at`、`probe_count`、`op_status`、
-`kill_status`（`ok`/`error`/`open`/`abandoned`）。
-
-### 常见问题
-
-- "**p99 是多少**" → `summary.csv` 的 `api_p99_s` / `usable_p99_s` / `alive_p99_s`。
-- "**某个沙箱发生了什么**" → `sandboxes.csv`：`create_s`/`usable_s`/`alive_s`/
-  `cold_warm`/`kill_status`。
-- "**测试阶段从开始到结束**" → `total_s`（准备/回收分别记在
-  `setup_s`/`teardown_s`，不计入）。
-- "**单沙箱均摊**" → `s_per_sandbox`。
-- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` join）。
-- "**冷/热对比**" → `waves` 模式下 wave 0 记 `cold`；`schedule: flat` 下
-  `cold_warm` 留空（无波次语义）。
+这张表回答"哪个沙箱、多快、死没死"：本 run 创建的每个沙箱一行——`operation`、`concurrency`、`repeat`、`body_index`、`trial_id`、`sandbox_id`、`origin`（prepare/request/verify）、`template`、`image`、`replica`、`wave`、`cold_warm`；性能列 `create_s`（产生该沙箱的操作的 API 时间——create，或 restore/clone/resume）、`usable_s`、`alive_s`；最后 `created_at`、`killed_at`、`probe_count`、`op_status`、`kill_status`。一个 sandbox_id 只有一行：kill 失败后 teardown 重试会更新同一行；`kill_status=open` 表示 teardown 没回收掉，`abandoned` 表示放弃时后台 kill 仍在跑。
 
 ### "数字看起来不对"排查表
 
@@ -281,15 +298,6 @@ results/<run>/                          ← run 根（整体）
 | `api_p99_s` 远大于 `api_p50_s` | 冷波或后端长尾 | `cold_warm`、逐沙箱行 |
 | 并发涨了 tps 不涨 | 客户端打满或请求太少 | 对比 trial / `--estimate` |
 | 与普通 run 数字差异大 | 开了 verify、recycle、cooldown 太短 | suite 配置、report |
-
-### 沙箱台账（每个沙箱的执行时间，一等产物）
-
-`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——
-`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、
-`alive_s`（创建→销毁），外加产生调用的 `create_s`/`usable_s` 与
-`kill_status`。一个 sandbox_id 只有一行：kill 失败后 teardown 重试会更新同一行。
-teardown 没能杀掉的沙箱以 `kill_status=open` 保留；teardown 超时且后台 kill
-仍在跑时记 `abandoned`——泄漏可见，不会消失。
 
 计时口径（互不掺水）：`api_sec`=provider 调用本身（CSV 列名 `api_*_s`，秒）；
 `usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/
