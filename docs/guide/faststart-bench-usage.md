@@ -27,12 +27,12 @@ What lands in `results/fs-aenv/` (real numbers from the 2026-12-01 live run):
 
 ```
 sandboxes.csv (10 real sandboxes, 3 rows shown)
-sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
+sandbox_id          operation  create_s  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
 summary.csv (one row per trial; slim: p50/p95/p99/avg per caliber; the full min/p90/max set is in stats.csv)
-operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
+operation  concurrency  api_p50_s   api_p95_s   api_p99_s   usable_p50_s  alive_p50_s  total_s  s_per_sandbox
 create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
 pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 shows up
 resume     1            0.211     0.211     0.211     0.226       5.4        0.3        0.3
@@ -172,6 +172,20 @@ verification:                              # default_mode: none|sample|all, samp
 
 Validation is operation-table-driven and fails fast: `hold_sec` only on pause/resume; image keys only on multi_image; `recycle` only on the recyclable rows; pause/resume force `iterations=1` and `requests<=slots` (one source serves one call); `verify` only on operations that have a verify check.
 
+### Multiple specs with the template axis
+
+A top-level `templates:` list multiplies every non-multi_image operation by the template axis (Cartesian product); each trial pins one template and `plan.json` / `summary.csv` / `stats.csv` / `sandboxes.csv` carry a `template` column:
+
+```yaml
+templates: ["1vcpu-1gib", "2vcpu-2gib", "2vcpu-4gib"]
+operations:
+  create:
+    concurrency: [1, 10]
+    requests: [20]
+```
+
+That is 3 templates × 2 concurrency points = 6 trials. The `--dry-run` plan table prints `template` and `body` columns so the expansion is checkable before running; the provider block's own `template:` stays as the default for trials without the axis.
+
 Operation bodies accept: `concurrency`, `requests`, `iterations` (repeats per request; request count = slots × iterations when `requests` is absent), `repeats` (whole-trial repeats), `slots` (source sandboxes; default = concurrency), `hold_sec`, `recycle`, `grid` (`product` default / `zip`), `restore_source`, `verify` (`none|sample|all`, overrides the global mode), `image_list_file` / `image_pattern` / `image_count` / `replicas` (multi_image only).
 
 ---
@@ -220,20 +234,22 @@ results/<run>/
     driver.log         <- child stdout/stderr (process-isolated trials only)
 ```
 
-### summary.csv columns (all durations in seconds)
+### summary.csv columns (all durations in seconds; every duration column ends in `_s`)
 
-- Identity: `operation`, `concurrency`, `requests`, `repeat`, `template`.
-- Performance (slim, `p50/p95/p99/avg` per caliber): `api_*` = the
-  operation's own API call; `usable_*` = creation → first probe success;
-  `alive_*` = creation → kill; `dispose_*` = per-call recycle teardown.
+- Identity: `operation`, `concurrency`, `requests`, `repeat`, `template`,
+  `body_index`, `trial_id` (body/trial id are part of the identity because a
+  multi-body or template-axis suite can share every other identity value).
+- Performance (slim, `p50/p95/p99/avg` per caliber): `api_*_s` = the
+  operation's own API call; `usable_*_s` = creation → first probe success;
+  `alive_*_s` = creation → kill; `dispose_*_s` = per-call recycle teardown.
   The full `min/p50/p90/p95/p99/avg/max` set is in `stats.csv` (same identity
   columns), so the main table never needs a 50-column horizontal scroll.
-- Window: `total_sec` = the TEST phase start-to-end (first request → end of the
-  last wave; preparation and cleanup excluded); `sec_per_sandbox` =
-  `total_sec / sandbox_count`; `tps` = succeeded / `total_sec`.
-- Counts / validity / metadata: `attempted`, `succeeded`, `failed`, `setup_sec`
-  (prepare), `teardown_sec` (cleanup), `sandbox_count`, `probe_count`,
-  `probe_sec_sum`, `dispose_error_count`, `usable_native_count`,
+- Window: `total_s` = the TEST phase start-to-end (first request → end of the
+  last wave; preparation and cleanup excluded); `s_per_sandbox` =
+  `total_s / sandbox_count`; `tps` = succeeded / `total_s`.
+- Counts / validity / metadata: `attempted`, `succeeded`, `failed`, `setup_s`
+  (prepare), `teardown_s` (cleanup), `sandbox_count`, `probe_count`,
+  `probe_s_sum`, `dispose_error_count`, `usable_native_count`,
   `usable_fallback_count`, `usable_native_fraction`, `scoped_cleanup`,
   `leak_risk`, `valid`, `invalid_reason`, `trial_dir`.
 
@@ -241,21 +257,22 @@ results/<run>/
 
 Identity/context first: `operation`, `concurrency`, `repeat`, `body_index`,
 `trial_id`, `sandbox_id`, `origin` (prepare/request/verify), `template`, `image`,
-`replica`, `wave`, `cold_warm`; then performance `create_sec` (the creating
-call's api time), `usable_sec`, `alive_sec`; then `created_at`, `killed_at`,
+`replica`, `wave`, `cold_warm`; then performance `create_s` (the API time of
+the operation that PRODUCED the sandbox -- create, or restore/clone/resume),
+`usable_s`, `alive_s`; then `created_at`, `killed_at`,
 `probe_count`, `op_status`, `kill_status` (`ok` / `error` / `open` /
 `abandoned`).
 
 ### Common questions
 
-- "**What is the p99**" -> `summary.csv`: `api_p99` / `usable_p99` / `alive_p99`.
+- "**What is the p99**" -> `summary.csv`: `api_p99_s` / `usable_p99_s` / `alive_p99_s`.
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch):
-  `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
-- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_sec`. Preparation
-  (`setup_sec`, e.g. source sandboxes/snapshots) runs before the start and
-  `teardown_sec` (cleanup/reaping) after the end -- both are recorded separately
-  and never inside `total_sec`, same as per-call disposal is kept out of `api_*`.
-- "**Cost per sandbox**" -> `sec_per_sandbox` = `total_sec / sandbox_count`.
+  `create_s`/`usable_s`/`alive_s`/`cold_warm`/`kill_status`.
+- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_s`. Preparation
+  (`setup_s`, e.g. source sandboxes/snapshots) runs before the start and
+  `teardown_s` (cleanup/reaping) after the end -- both are recorded separately
+  and never inside `total_s`, same as per-call disposal is kept out of `api_*_s`.
+- "**Cost per sandbox**" -> `s_per_sandbox` = `total_s / sandbox_count`.
 - "**Drill into one call**" -> join the `sandbox_id` into the batch's
   `ops.jsonl`; each row records its boot source (`template` or `image`).
 - "**Cold vs warm**" -> `waves` schedule marks wave 0 `cold` in `cold_warm`;
@@ -268,7 +285,7 @@ call's api time), `usable_sec`, `alive_sec`; then `created_at`, `killed_at`,
 | trial invalid, `ok=-` | prepare failed / child died / probe budget expired | `invalid_reason`, batch `driver.log` |
 | `usable_fallback_count` > 0 | readiness probe disabled or never succeeded | `readiness:` block |
 | `kill_status=open` / `abandoned` | teardown could not reap (`abandoned` = kill workers still running) | `dispose_error_count`, `[flags]` |
-| `api_p99` >> `api_p50` | cold wave or backend tail latency | `cold_warm`, per-sandbox rows |
+| `api_p99_s` >> `api_p50_s` | cold wave or backend tail latency | `cold_warm`, per-sandbox rows |
 | tps barely rises with concurrency | client saturation or too few requests | compare trials / `--estimate` |
 | numbers differ from a plain run | verify on, recycle on, or too short cooldown | suite settings, report |
 
@@ -277,18 +294,19 @@ call's api time), `usable_sec`, `alive_sec`; then `created_at`, `killed_at`,
 `sandboxes.csv` is a first-class artifact, not a footnote: every sandbox
 the run created gets one row with its full execution window --
 `sandbox_id`, `origin` (prepare/request/verify), `created_at`/`killed_at`,
-`alive_sec` (creation -> kill), plus the creating call's `create_sec` /
-`usable_sec` and `kill_status`. One sandbox id = one row: a failed kill is
+`alive_s` (creation -> kill), plus the producing call's `create_s` /
+`usable_s` and `kill_status`. One sandbox id = one row: a failed kill is
 updated in place by the teardown retry. Sandboxes teardown could not kill
 still appear with `kill_status=open`, and a teardown timeout with kill
 workers still running marks them `abandoned`, so a leaked sandbox is visible
 instead of vanishing.
 
-Timing calibers (never mixed): `api_sec` = the bare provider call (the summary
-columns are `api_*`); `usable_sec` = the driver probe's first success;
-`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately.
-Percentiles count OK calls only; failures count toward the success rate, never
-the latency distribution.
+Timing calibers (never mixed): `api_sec` = the bare provider call (CSV
+columns are `api_*_s`, seconds); `usable_sec` = the driver probe's first
+success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed
+separately (CSV columns `dispose_*_s`, `setup_s`, `teardown_s`; `verify_sec`
+lives in ops.jsonl). Percentiles count OK calls only; failures count toward
+the success rate, never the latency distribution.
 
 ---
 

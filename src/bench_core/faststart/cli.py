@@ -86,13 +86,17 @@ def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
     lines = ["=" * 70, "faststart-bench plan (dry-run)", "=" * 70]
     lines.append(f"provider: {suite.provider}   trials: {len(plan)}   estimate: {estimate}")
     lines.append("")
-    lines.append(f"{'operation':12} {'conc':6} {'slots':6} {'requests':9} {'iterations':11} {'repeat':7}")
+    lines.append(
+        f"{'operation':12} {'template':10} {'body':4} {'conc':6} {'slots':6} "
+        f"{'requests':9} {'iterations':11} {'repeat':7}"
+    )
     from bench_core.faststart.config import op_body
 
     for trial in plan:
         body = op_body(suite, trial)
         lines.append(
-            f"{trial.operation:12} {trial.concurrency!s:6} {trial.slots!s:6} "
+            f"{trial.operation:12} {(trial.template or '-'):10} {trial.body_index!s:4} "
+            f"{trial.concurrency!s:6} {trial.slots!s:6} "
             f"{trial.requests!s:9} {int(body.get('iterations', 1))!s:11} {trial.repeat!s:7}"
         )
     lines.append("")

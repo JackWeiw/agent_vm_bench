@@ -27,12 +27,12 @@ faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aen
 
 ```
 sandboxes.csv（10 个真实沙箱，节选 3 行）
-sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
+sandbox_id          operation  create_s  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
 summary.csv（每 trial 一行；精简版：每个口径的 p50/p95/p99/avg；完整 min/p90/max 在 stats.csv）
-operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
+operation  concurrency  api_p50_s   api_p95_s   api_p99_s   usable_p50_s  alive_p50_s  total_s  s_per_sandbox
 create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
 pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 可见
 resume     1            0.211     0.211     0.211     0.226       5.4        0.3        0.3
@@ -170,6 +170,20 @@ verification:                              # default_mode: none|sample|all, samp
 
 校验规则是操作表驱动的、写错就报错：`hold_sec` 只允许 pause/resume；镜像相关键只允许 multi_image；`recycle` 只允许可回收操作；pause/resume 强制 `iterations=1` 且 `requests<=slots`（一个源只服务一次）；`verify` 只允许有校验类型的操作。
 
+### 多规格：模板轴（templates）
+
+顶层 `templates:` 列表会让所有非 multi_image 操作按模板轴做笛卡尔积；每个 trial 固定一个模板，`plan.json` / `summary.csv` / `stats.csv` / `sandboxes.csv` 都有 `template` 列：
+
+```yaml
+templates: ["1vcpu-1gib", "2vcpu-2gib", "2vcpu-4gib"]
+operations:
+  create:
+    concurrency: [1, 10]
+    requests: [20]
+```
+
+即 3 个模板 × 2 个并发点 = 6 个 trial。`--dry-run` 的计划表会打印 `template` 和 `body` 列，运行前就能核对展开；provider 块自己的 `template:` 仍是没有模板轴时的默认值。
+
 操作体可用键：`concurrency`、`requests`、`iterations`（每请求重复次数；不给 `requests` 时请求数 = slots × iterations）、`repeats`（整 trial 重复次数）、`slots`（源沙箱数，默认 = concurrency）、`hold_sec`、`recycle`、`grid`（`product` 默认 / `zip`）、`restore_source`、`verify`（`none|sample|all`，覆盖全局模式）、`image_list_file` / `image_pattern` / `image_count` / `replicas`（仅 multi_image）。
 
 ---
@@ -220,17 +234,19 @@ results/<run>/                          ← run 根（整体）
     driver.log         ← 子进程 stdout/stderr（仅 process 隔离）
 ```
 
-### summary.csv 列字典（所有时长单位：秒）
+### summary.csv 列字典（所有时长单位：秒；时长列统一 `_s` 后缀）
 
-- 标识：`operation`、`concurrency`、`requests`、`repeat`、`template`。
-- 性能（精简版，每个口径 `p50/p95/p99/avg`）：`api_*`=操作本身的 API
-  调用；`usable_*`=创建→探测首次成功；`alive_*`=创建→销毁；`dispose_*`=逐请求
+- 标识：`operation`、`concurrency`、`requests`、`repeat`、`template`、
+  `body_index`、`trial_id`（多 body / 模板轴下其他标识可能完全相同，body/trial id
+  属于标识的一部分）。
+- 性能（精简版，每个口径 `p50/p95/p99/avg`）：`api_*_s`=操作本身的 API
+  调用；`usable_*_s`=创建→探测首次成功；`alive_*_s`=创建→销毁；`dispose_*_s`=逐请求
   回收耗时。完整 `min/p50/p90/p95/p99/avg/max` 在 `stats.csv`（标识列相同），
   主表不用横向滚动 50 列。
-- 窗口：`total_sec`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
-  不计入）；`sec_per_sandbox`=`total_sec / sandbox_count`；`tps`=成功数 / `total_sec`。
-- 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_sec`（准备）、
-  `teardown_sec`（回收）、`sandbox_count`、`probe_count`、`probe_sec_sum`、
+- 窗口：`total_s`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
+  不计入）；`s_per_sandbox`=`total_s / sandbox_count`；`tps`=成功数 / `total_s`。
+- 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_s`（准备）、
+  `teardown_s`（回收）、`sandbox_count`、`probe_count`、`probe_s_sum`、
   `dispose_error_count`、`usable_native_count`、`usable_fallback_count`、
   `usable_native_fraction`、`scoped_cleanup`、`leak_risk`、`valid`、
   `invalid_reason`、`trial_dir`。
@@ -239,18 +255,18 @@ results/<run>/                          ← run 根（整体）
 
 先标识/上下文：`operation`、`concurrency`、`repeat`、`body_index`、`trial_id`、
 `sandbox_id`、`origin`（prepare/request/verify）、`template`、`image`、`replica`、
-`wave`、`cold_warm`；再性能列 `create_sec`（创建调用的 api 时间）、`usable_sec`、
-`alive_sec`；最后 `created_at`、`killed_at`、`probe_count`、`op_status`、
+`wave`、`cold_warm`；再性能列 `create_s`（产生该沙箱的操作的 API 时间——create，
+或 restore/clone/resume）、`usable_s`、`alive_s`；最后 `created_at`、`killed_at`、`probe_count`、`op_status`、
 `kill_status`（`ok`/`error`/`open`/`abandoned`）。
 
 ### 常见问题
 
-- "**p99 是多少**" → `summary.csv` 的 `api_p99` / `usable_p99` / `alive_p99`。
-- "**某个沙箱发生了什么**" → `sandboxes.csv`：`create_sec`/`usable_sec`/`alive_sec`/
+- "**p99 是多少**" → `summary.csv` 的 `api_p99_s` / `usable_p99_s` / `alive_p99_s`。
+- "**某个沙箱发生了什么**" → `sandboxes.csv`：`create_s`/`usable_s`/`alive_s`/
   `cold_warm`/`kill_status`。
-- "**测试阶段从开始到结束**" → `total_sec`（准备/回收分别记在
-  `setup_sec`/`teardown_sec`，不计入）。
-- "**单沙箱均摊**" → `sec_per_sandbox`。
+- "**测试阶段从开始到结束**" → `total_s`（准备/回收分别记在
+  `setup_s`/`teardown_s`，不计入）。
+- "**单沙箱均摊**" → `s_per_sandbox`。
 - "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` join）。
 - "**冷/热对比**" → `waves` 模式下 wave 0 记 `cold`；`schedule: flat` 下
   `cold_warm` 留空（无波次语义）。
@@ -262,7 +278,7 @@ results/<run>/                          ← run 根（整体）
 | trial 无效、`ok=-` | 准备失败 / 子进程退出 / 探测超时 | `invalid_reason`、批次 `driver.log` |
 | `usable_fallback_count` > 0 | 就绪探测关闭或从未成功 | `readiness:` 配置 |
 | `kill_status=open` / `abandoned` | teardown 没回收掉（`abandoned`=后台 kill 仍在跑） | `dispose_error_count`、`[flags]` |
-| `api_p99` 远大于 `api_p50` | 冷波或后端长尾 | `cold_warm`、逐沙箱行 |
+| `api_p99_s` 远大于 `api_p50_s` | 冷波或后端长尾 | `cold_warm`、逐沙箱行 |
 | 并发涨了 tps 不涨 | 客户端打满或请求太少 | 对比 trial / `--estimate` |
 | 与普通 run 数字差异大 | 开了 verify、recycle、cooldown 太短 | suite 配置、report |
 
@@ -270,14 +286,15 @@ results/<run>/                          ← run 根（整体）
 
 `sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——
 `sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、
-`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与
+`alive_s`（创建→销毁），外加产生调用的 `create_s`/`usable_s` 与
 `kill_status`。一个 sandbox_id 只有一行：kill 失败后 teardown 重试会更新同一行。
 teardown 没能杀掉的沙箱以 `kill_status=open` 保留；teardown 超时且后台 kill
 仍在跑时记 `abandoned`——泄漏可见，不会消失。
 
-计时口径（互不掺水）：`api_sec`=provider 调用本身（summary 列名 `api_*`）；
+计时口径（互不掺水）：`api_sec`=provider 调用本身（CSV 列名 `api_*_s`，秒）；
 `usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/
-`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入
+`teardown_sec` 全部独立计时（CSV 列 `dispose_*_s`、`setup_s`、`teardown_s`；
+`verify_sec` 只在 ops.jsonl）。百分位只统计成功调用；失败计入
 成功率但不进时延分布。
 
 ---

@@ -122,7 +122,7 @@ def test_run_trial_child_writes_summary(tmp_path):
     assert (tmp_path / "sandboxes.csv").exists()
     sandboxes = list(csv.DictReader(open(tmp_path / "sandboxes.csv", encoding="utf-8")))
     assert len(sandboxes) == 2
-    assert all(entry["alive_sec"] not in (None, "") for entry in sandboxes)
+    assert all(entry["alive_s"] not in (None, "") for entry in sandboxes)
 
 
 def test_full_fake_run_writes_all_artifacts(tmp_path):
@@ -135,7 +135,7 @@ def test_full_fake_run_writes_all_artifacts(tmp_path):
     ops = list((out / "create").rglob("ops.jsonl"))
     assert len(ops) == 1
     header = (out / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert "valid" in header and "api_p99" in header
+    assert "valid" in header and "api_p99_s" in header
 
 
 def test_help_mentions_faststart_knobs():

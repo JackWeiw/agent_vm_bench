@@ -67,8 +67,10 @@ def _estimate(suite, plan: list[Trial]) -> dict:
 def _print_plan_table(suite, plan: list[Trial]) -> None:
     """Human-readable plan table for --dry-run / --estimate (one row per trial)."""
     logger.info(
-        "%-12s %-6s %-6s %-9s %-11s %-7s",
+        "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-7s",
         "operation",
+        "template",
+        "body",
         "conc",
         "slots",
         "requests",
@@ -78,8 +80,10 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
     for trial in plan:
         body = op_body(suite, trial)
         logger.info(
-            "%-12s %-6s %-6s %-9s %-11s %-7s",
+            "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-7s",
             trial.operation,
+            trial.template or "-",
+            trial.body_index,
             trial.concurrency,
             trial.slots,
             trial.requests,
@@ -194,7 +198,12 @@ def _run_plan(suite, plan: list[Trial], out: Path, args, estimate: dict) -> int:
                     "invalid_reason": f"driver_error: {type(exc).__name__}: {exc}"[:120],
                 }
                 summary.update(_cleanup_flags(suite))
-            summary.setdefault("template", getattr(trial, "template", None) or suite.boot.template)
+            # Identity fields the planner knows and the child summary cannot:
+            # assign (never setdefault -- the child's full row carries the keys
+            # with None, which would win over setdefault).
+            summary["template"] = summary.get("template") or getattr(trial, "template", None) or suite.boot.template
+            summary["body_index"] = trial.body_index
+            summary["trial_id"] = trial_id
             summaries.append(summary)
             trial_dirs.append(str(trial_dir.relative_to(out)))
             batch_sandboxes = trial_dir / "sandboxes.csv"

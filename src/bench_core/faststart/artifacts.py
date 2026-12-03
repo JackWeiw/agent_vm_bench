@@ -38,24 +38,34 @@ _CALIBERS = (
 # The full percentile set (min/p90/max included) lives in stats.csv and
 # report.txt, so the main table never forces a 52-column horizontal scroll.
 _SUMMARY_PERCENTILES = ("p50", "p95", "p99", "avg")
-SUMMARY_COLUMNS = (
+# Identity covers every axis the planner can pin: a multi-body / template-axis
+# trial can share operation+concurrency+requests+repeat+template with another,
+# so body_index and trial_id are part of the identity -- never only trial_dir.
+_SUMMARY_IDENTITY = (
     "operation",
     "concurrency",
     "requests",
     "repeat",
     "template",
-    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _SUMMARY_PERCENTILES),
+    "body_index",
+    "trial_id",
+)
+SUMMARY_COLUMNS = (
+    *_SUMMARY_IDENTITY,
+    # Every duration column carries the _s suffix (seconds): pandas/cut/csvcut
+    # friendly and consistent between summary.csv, stats.csv and sandboxes.csv.
+    *(f"{prefix}_{stat}_s" for prefix, _ in _CALIBERS for stat in _SUMMARY_PERCENTILES),
     "tps",
     "attempted",
     "succeeded",
     "failed",
-    "total_sec",
-    "sec_per_sandbox",
-    "setup_sec",
-    "teardown_sec",
+    "total_s",
+    "s_per_sandbox",
+    "setup_s",
+    "teardown_s",
     "sandbox_count",
     "probe_count",
-    "probe_sec_sum",
+    "probe_s_sum",
     "dispose_error_count",
     "usable_native_count",
     "usable_fallback_count",
@@ -68,12 +78,8 @@ SUMMARY_COLUMNS = (
 )
 # The full-percentile companion table (one row per trial, same identity).
 STATS_COLUMNS = (
-    "operation",
-    "concurrency",
-    "requests",
-    "repeat",
-    "template",
-    *(f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
+    *_SUMMARY_IDENTITY,
+    *(f"{prefix}_{stat}_s" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
     "trial_dir",
 )
 
@@ -110,6 +116,8 @@ def _full_row(summary: dict, trial_dir: str = "") -> dict:
         "requests": summary.get("requests"),
         "repeat": summary.get("repeat"),
         "template": summary.get("template"),
+        "body_index": summary.get("body_index"),
+        "trial_id": summary.get("trial_id"),
         "total_sec": summary.get("total_sec"),
         "sec_per_sandbox": summary.get("sec_per_sandbox"),
         "tps": summary.get("tps", summary.get("throughput_ops_per_sec")),
@@ -135,20 +143,54 @@ def _full_row(summary: dict, trial_dir: str = "") -> dict:
     return row
 
 
+def _csv_row(full: dict) -> dict:
+    """Map the full row to the CSV naming: ``_s`` suffix, seconds everywhere."""
+    row = {key: full.get(key) for key in _SUMMARY_IDENTITY}
+    for prefix, _ in _CALIBERS:
+        for stat in _STAT_KEYS:
+            row[f"{prefix}_{stat}_s"] = full.get(f"{prefix}_{stat}")
+    row.update(
+        {
+            "tps": full.get("tps"),
+            "attempted": full.get("attempted"),
+            "succeeded": full.get("succeeded"),
+            "failed": full.get("failed"),
+            "total_s": full.get("total_sec"),
+            "s_per_sandbox": full.get("sec_per_sandbox"),
+            "setup_s": full.get("setup_sec"),
+            "teardown_s": full.get("teardown_sec"),
+            "sandbox_count": full.get("sandbox_count"),
+            "probe_count": full.get("probe_count"),
+            "probe_s_sum": full.get("probe_sec_sum"),
+            "dispose_error_count": full.get("dispose_error_count"),
+            "usable_native_count": full.get("usable_native_count"),
+            "usable_fallback_count": full.get("usable_fallback_count"),
+            "usable_native_fraction": full.get("usable_native_fraction"),
+            "scoped_cleanup": full.get("scoped_cleanup"),
+            "leak_risk": full.get("leak_risk"),
+            "valid": full.get("valid"),
+            "invalid_reason": full.get("invalid_reason"),
+            "trial_dir": full.get("trial_dir"),
+        }
+    )
+    return row
+
+
 def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
     """One slim row per trial (SUMMARY_COLUMNS) for summary.csv / --dry-run.
 
-    Identity (operation/concurrency/requests/repeat/template), then the slim
-    percentile set p50/p95/p99/avg per caliber, then tps / counts / window
-    totals. Full min/p90/max live in stats.csv.
+    Identity (operation/concurrency/requests/repeat/template/body/trial_id),
+    then the slim percentile set p50/p95/p99/avg per caliber (all `_s` =
+    seconds), then tps / counts / window totals. Full min/p90/max live in
+    stats.csv.
     """
-    row = _full_row(summary, trial_dir=trial_dir)
+    row = _csv_row(_full_row(summary, trial_dir=trial_dir))
     return {key: row.get(key) for key in SUMMARY_COLUMNS}
 
 
 def flat_stats_row(summary: dict, trial_dir: str = "") -> dict:
     """The full-percentile companion row (STATS_COLUMNS): min/p50/p90/p95/p99/avg/max."""
-    row = _full_row(summary, trial_dir=trial_dir)
+    row = _csv_row(_full_row(summary, trial_dir=trial_dir))
     return {key: row.get(key) for key in STATS_COLUMNS}
 
 
@@ -258,13 +300,14 @@ def _lifetime_percentiles(lifetimes: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- per-batch artifacts
 def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
-    """Join each sandbox's lifetime record with the call that created it.
+    """Join each sandbox's lifetime record with the call that produced it.
 
-    ``create_sec`` / ``usable_sec`` come from the creating OpResult
-    (origin=request); prepare-sourced sandboxes (pause/resume/rollback
-    sources, origin=prepare) were created untimed before the window, so those
-    columns stay empty -- ``alive_sec`` is always the sandbox's own
-    creation->kill window.
+    ``create_s`` / ``usable_s`` come from the producing OpResult (origin=request)
+    and are the API time of THAT operation -- create for a created sandbox,
+    restore/clone/resume for a restored/cloned/resumed one. Prepare-sourced
+    sandboxes (pause/resume/rollback sources, origin=prepare) were created
+    untimed before the window, so those columns stay empty -- ``alive_s`` is
+    always the sandbox's own creation->kill window.
     """
     created = {r.sandbox_id: r for r in results if r.sandbox_id}
     rows = []
@@ -284,9 +327,9 @@ def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
                 "cold_warm": ("cold" if wave == 0 else "warm") if wave is not None and wave >= 0 else "",
                 "created_at": entry.get("created_at"),
                 "killed_at": entry.get("killed_at"),
-                "alive_sec": entry.get("alive_sec"),
-                "create_sec": creating.api_sec if creating is not None else None,
-                "usable_sec": creating.usable_sec if creating is not None else None,
+                "alive_s": entry.get("alive_sec"),
+                "create_s": creating.api_sec if creating is not None else None,
+                "usable_s": creating.usable_sec if creating is not None else None,
                 "probe_count": creating.probe_count if creating is not None else None,
                 "op_status": creating.status.value if creating is not None else None,
                 "kill_status": entry.get("kill_status"),
@@ -311,9 +354,9 @@ _SANDBOXES_COLUMNS = [
     "replica",
     "wave",
     "cold_warm",
-    "create_sec",
-    "usable_sec",
-    "alive_sec",
+    "create_s",
+    "usable_s",
+    "alive_s",
     "created_at",
     "killed_at",
     "probe_count",

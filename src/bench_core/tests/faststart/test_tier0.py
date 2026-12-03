@@ -49,15 +49,23 @@ def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
     # The run-root sandboxes.csv: one row per sandbox across the whole run.
     sandboxes = (tmp_path / "sandboxes.csv").read_text(encoding="utf-8").splitlines()
     assert len(sandboxes) == 25  # header + 24 rows (sources count too)
-    for column in ("sandbox_id", "create_sec", "usable_sec", "alive_sec", "cold_warm"):
+    for column in ("sandbox_id", "create_s", "usable_s", "alive_s", "cold_warm"):
         assert column in sandboxes[0]
     # The overall summary.csv is slim: p50/p95/p99/avg per caliber.
     stats_header = (tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("api_p50", "api_p95", "api_p99", "api_avg", "alive_p99"):
+    for column in ("api_p50_s", "api_p95_s", "api_p99_s", "api_avg_s", "alive_p99_s"):
         assert column in stats_header
-    assert "api_min" not in stats_header
+    assert "api_min_s" not in stats_header
     assert len((tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials
     # stats.csv keeps the full percentile set (min/p90/max included).
     full_header = (tmp_path / "stats.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("api_min", "api_p50", "api_p90", "api_p95", "api_p99", "api_avg", "api_max"):
+    for column in (
+        "api_min_s",
+        "api_p50_s",
+        "api_p90_s",
+        "api_p95_s",
+        "api_p99_s",
+        "api_avg_s",
+        "api_max_s",
+    ):
         assert column in full_header
