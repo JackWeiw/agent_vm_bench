@@ -118,10 +118,18 @@ operations:
     recycle: false           # 逐请求回收；默认 false = 产物留到本批 teardown 统一回收
 
   multi_image:               # 多镜像冷/热启动，测镜像分发与缓存（EphemeralCapable + 镜像清单）
-    - image_list_file: images.txt   # 一行一个模板名/镜像名（config/faststart/images.txt）；
-                                    #   替代写法 image_pattern + image_count 批量生成
-      replicas: 2                   # 每镜像起 replicas 个；总沙箱数 = 镜像数 × replicas
-      concurrency: 2                # 波内最多 2 个在飞；波 0 冷、后续波热，全部活到 teardown
+    # 列表 = 多个镜像组；每组可再配 replicas / concurrency 列表。
+    # replicas 和 concurrency 一样支持列表，配对方式由 grid 决定：
+    #   grid: product（默认）= 全叉积；grid: zip = 按位配对（两列表等长）。
+    # 每个 (组 × 并发 × replicas) 组合是一个 trial，全部按顺序依次执行
+    #   （波内最多 concurrency 个在飞，波与波串行：波 0 冷、后续波热）。
+    - image_list_file: images.txt   # 第 1 组：模板名与快照 ID 各一行（同一模板，见 images.txt）
+      replicas: [1, 2]              # 每镜像副本数（列表 → 参与网格）
+      concurrency: [1, 2]           # 波内在飞上限
+      grid: zip                     # 按位配对 → (1,1) (2,2) 共 2 个 trial；改 product 则 4 个
+    - image_list_file: images.txt   # 第 2 组：更大副本量，对比冷/热填充差异
+      replicas: [4]
+      concurrency: [2]
 
   snapshot:                  # 给运行中的沙箱打检查点（CheckpointCapable）
     concurrency: [2]         # 并发梯度；slots 默认=concurrency → prepare 先建 2 个源，再 2 路并行打快照

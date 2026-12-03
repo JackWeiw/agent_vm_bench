@@ -399,6 +399,9 @@ class Trial:
     # Index into the operation's body list (multi_image carries one body per
     # image-set entry); 0 for single-body operations.
     body_index: int = 0
+    # multi_image only: replicas per image for THIS trial (the body may list
+    # several replicas values, paired with concurrency via grid).
+    replicas: int = 1
 
 
 @dataclass

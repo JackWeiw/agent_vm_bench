@@ -255,3 +255,29 @@ operations:
     plan = expand_plan(suite)
     assert [t.operation for t in plan] == ["multi_image"]
     assert workload_for(suite, plan[0]).images == ("img-a", "img-b")
+
+
+def test_multi_image_pairs_concurrency_with_replicas_via_grid(tmp_path):
+    images = tmp_path / "images.txt"
+    images.write_text("img-a\nimg-b\n", encoding="utf-8")
+    path = tmp_path / "suite.yaml"
+    preamble = (
+        "provider: fake\nfake: {template: t1}\noperations:\n"
+        "  multi_image:\n"
+        "    - image_list_file: images.txt\n"
+        "      replicas: [1, 3]\n"
+        "      concurrency: [2, 4]\n"
+    )
+    path.write_text(preamble + "      grid: zip\n", encoding="utf-8")
+    suite = load_suite(path)
+    validate_suite(suite)
+    plan = expand_plan(suite)
+    # zip pairs elementwise; requests = images(2) x replicas.
+    assert [(t.concurrency, t.replicas, t.requests) for t in plan] == [(2, 1, 2), (4, 3, 6)]
+    assert workload_for(suite, plan[1]).replicas == 3
+
+    path.write_text(preamble + "      grid: product\n", encoding="utf-8")
+    suite = load_suite(path)
+    validate_suite(suite)
+    plan = expand_plan(suite)
+    assert [(t.concurrency, t.replicas) for t in plan] == [(2, 1), (2, 3), (4, 1), (4, 3)]

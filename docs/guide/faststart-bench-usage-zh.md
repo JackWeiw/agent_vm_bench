@@ -43,7 +43,7 @@ create  c=1  ok=4/4 tps=6.827 valid=True
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
-    trial: prep=0.0s test=0.8s teardown=0.1s  （test = 计时窗口从开始到结束；准备与回收均不计入）
+    trial: prep=0.0s test=0.8s teardown=0.1s per_sandbox=0.2s  （test = 计时窗口从开始到结束；准备与回收均不计入）
 ```
 
 ---
@@ -102,8 +102,10 @@ operations:
   # 所有沙箱都活到 teardown 一起回收（recycle 默认关）→ live 峰值 = 镜像数 × replicas。
   multi_image:
     - image_list_file: images.txt         # 一行一个镜像；或用 image_pattern+image_count
-      replicas: 8                         # 每镜像共起 8 个
-      concurrency: 160
+      replicas: [8, 16]                   # replicas 也可以是列表
+      concurrency: [80, 160]
+      grid: product                       # product（全叉积）或 zip（按位配对）；
+                                          #   这里 grid 把 concurrency 与 replicas 配对
   # 例：2 镜像 × 2 副本、concurrency 2 → 共 4 个沙箱；
   #   波 0 同时起 2 个（img-a/img-b 各 1，cold），波 0 全部完成后
   #   波 1 再起 2 个（warm），任意时刻在飞 ≤ 2。
@@ -127,7 +129,7 @@ operations:
     hold_sec: 10
 ```
 
-`grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。不给 `requests` 列表时 `grid` 不生效：requests 由 `slots × iterations` 决定（multi_image 为 镜像数 × replicas）。
+`grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。multi_image 的 `grid` 是拿 `concurrency` 与 `replicas`（同样支持列表）配对（requests = 镜像数 × replicas）。
 
 内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测；8 个操作全部启用，multi_image 读 `config/faststart/images.txt`）。`results/` 是本地产物目录，不要提交。
 
@@ -216,6 +218,7 @@ results/<run>/                          ← run 根（整体）
 - "**某个沙箱发生了什么**" → `sandboxes.csv`（run 根或批次均可）：`create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`（ok/error/open）。
 - "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。每行都记录启动来源：模板类操作的 `template`，multi_image 的 `image`（另一列留空）。
 - "**一个 trial 的测试阶段从开始到结束**" → `summary.csv` 的 `total_sec` = 计时窗口（`phase_wall_sec`）。准备阶段（`setup_sec`，如源沙箱/快照的创建）在开始之前、`teardown_sec`（回收/清理）在结束之后，二者都单独记录、不计入 `total_sec`——与逐调用回收不计入 `op_sec` 是同一原则。
+- "**单沙箱均摊时间**" → `summary.csv` 的 `sec_per_sandbox` = `total_sec / sandbox_count`（测试窗口摊到本 trial 处理的每个沙箱）。列顺序以便于扫读为准：operation、concurrency、requests、op 分位（min/p50/p90/p95/p99/avg/max）、`total_sec`、`sec_per_sandbox` 在前，其余列在后。
 - "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
 - **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
 

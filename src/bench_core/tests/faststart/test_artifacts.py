@@ -142,11 +142,29 @@ def test_flat_trial_row_carries_all_calibers():
         "leak_risk": False,
         "valid": True,
         "invalid_reason": None,
+        "total_sec": 2.0,
+        "sec_per_sandbox": 0.25,
         "api_sec": {"min": 0.1, "p50": 0.2, "p90": 0.3, "p95": 0.35, "p99": 0.4, "avg": 0.22, "max": 0.4},
         "usable_sec": {"p50": 0.5, "p99": 0.9},
         "sandbox_alive_sec": {"p50": 1.0, "p99": 2.0},
     }
     row = flat_trial_row(summary, trial_dir="create/c4/r8/repeat-00")
+    keys = list(row)
+    # Identity first, then the operation's own percentiles, then the test
+    # window total and the per-sandbox amortized time; everything else after.
+    assert keys[:3] == ["operation", "concurrency", "requests"]
+    assert keys[3:10] == [
+        "op_sec_min",
+        "op_sec_p50",
+        "op_sec_p90",
+        "op_sec_p95",
+        "op_sec_p99",
+        "op_sec_avg",
+        "op_sec_max",
+    ]
+    assert keys[10:12] == ["total_sec", "sec_per_sandbox"]
+    assert row["total_sec"] == 2.0
+    assert row["sec_per_sandbox"] == 0.25
     assert row["op_sec_min"] == 0.1
     assert row["op_sec_p50"] == 0.2
     assert row["op_sec_p95"] == 0.35
@@ -176,9 +194,21 @@ def test_write_summary_csv_is_the_overall_summary(tmp_path):
         "sandbox_count": 5,
         "valid": True,
         "invalid_reason": None,
+        "total_sec": 1.5,
+        "sec_per_sandbox": 0.3,
     }
     write_summary_csv(tmp_path / "summary.csv", [summary], ["create/c2/r5/repeat-00"])
     text = (tmp_path / "summary.csv").read_text(encoding="utf-8")
+    header = text.splitlines()[0]
     # The overall summary: one row per trial with every caliber + the batch dir.
     assert "op_sec_p99" in text and "alive_sec_p50" in text and "trial_dir" in text
     assert "0.5" in text  # usable_p50 value from the sample summary
+    # Column order: identity, the operation's percentiles, the window total and
+    # per-sandbox amortized time first; everything else after.
+    assert header.startswith(
+        "operation,concurrency,requests,"
+        "op_sec_min,op_sec_p50,op_sec_p90,op_sec_p95,op_sec_p99,op_sec_avg,op_sec_max,"
+        "total_sec,sec_per_sandbox"
+    )
+    assert header.index("total_sec") < header.index("repeat")
+    assert header.index("op_sec_p99") < header.index("usable_sec_p50")

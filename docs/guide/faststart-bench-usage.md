@@ -43,7 +43,7 @@ create  c=1  ok=4/4 tps=6.827 valid=True
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
-    trial: prep=0.0s test=0.8s teardown=0.1s  (test = start-to-end of the timed window; prep + cleanup excluded)
+    trial: prep=0.0s test=0.8s teardown=0.1s per_sandbox=0.2s  (test = start-to-end of the timed window; prep + cleanup excluded)
 ```
 
 ---
@@ -104,8 +104,10 @@ operations:
   #   alive until teardown (recycle defaults off) -> live peak = images x replicas.
   multi_image:
     - image_list_file: images.txt         # one image per line; or image_pattern+image_count
-      replicas: 8                         # 8 sandboxes per image total
-      concurrency: 160
+      replicas: [8, 16]                   # replicas may be a list too
+      concurrency: [80, 160]
+      grid: product                       # product (full cross) or zip (elementwise);
+                                          #   grid pairs concurrency with replicas here
   # worked example: 2 images x 2 replicas, concurrency 2 -> 4 sandboxes total;
   #   wave 0 starts 2 in flight (img-a + img-b, cold); once wave 0 completes,
   #   wave 1 starts the other 2 (warm); never more than 2 in flight.
@@ -129,7 +131,7 @@ operations:
     hold_sec: 10
 ```
 
-`grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. Without a `requests` list `grid` has no effect: requests come from `slots × iterations` (multi_image: images × replicas).
+`grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. multi_image pairs `concurrency` with `replicas` the same way (requests then = images × replicas). Without a lists-bearing partner `grid` has no effect.
 
 Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified; all 8 operations are enabled, multi_image reads `config/faststart/images.txt`). `results/` is local scratch — never commit it.
 
@@ -216,6 +218,7 @@ Which table for which question:
 - "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
 - "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`. Each row records its boot source: `template` for the template-based operations, `image` for multi_image (the other stays null).
 - "**Start to end of the TEST PHASE**" -> `summary.csv` `total_sec` = the timed window (`phase_wall_sec`). Preparation (`setup_sec`, e.g. source sandboxes/snapshots) runs before the start and `teardown_sec` (cleanup/reaping) after the end -- both are recorded separately and never inside `total_sec`, same as per-call disposal is kept out of `op_sec`.
+- "**Cost per sandbox**" -> `summary.csv` `sec_per_sandbox` = `total_sec / sandbox_count` (the test window amortized over every sandbox the trial handled). The first columns are ordered for scanning: operation, concurrency, requests, the op percentiles (min/p50/p90/p95/p99/avg/max), `total_sec`, `sec_per_sandbox`; the remaining columns follow.
 
 ### The sandbox ledger (per-sandbox execution times)
 

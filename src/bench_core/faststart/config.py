@@ -264,8 +264,8 @@ def _validate_body(name: str, op: Op, body: dict, suite: SuiteConfig) -> None:
             raise ValueError(f"{name}: requests exceed slots (a paused/resumed source serves one call)")
 
     if name == "multi_image":
-        replicas = int(body.get("replicas", 1))
-        if replicas < 1:
+        replicas_values = [int(r) for r in _one_or_list(body.get("replicas", 1))]
+        if any(rep < 1 for rep in replicas_values):
             raise ValueError(f"{name}: replicas must be >= 1")
         if not _load_images(body, suite):
             raise ValueError(f"{name}: image_list_file or image_pattern+image_count must resolve to a non-empty list")
@@ -312,6 +312,49 @@ def expand_plan(
         op = OPERATIONS[name]
         for body_index, body in enumerate(bodies):
             concs = [int(c) for c in _one_or_list(body.get("concurrency", 1))] or [1]
+            repeat_count = int(repeats if repeats is not None else body.get("repeats", 1))
+            if name == "multi_image":
+                # multi_image sweeps IMAGES x replicas, so `replicas` may be a
+                # list too; grid pairs it with the concurrency list exactly as
+                # it pairs `requests` elsewhere (product = full cross, zip =
+                # elementwise). One trial per (concurrency, replicas) pair.
+                replicas_values = [int(r) for r in _one_or_list(body.get("replicas", 1))]
+                if body.get("grid", "product") == "zip":
+                    if len(replicas_values) != len(concs):
+                        logger.warning(
+                            "%s: grid=zip with %d concurrencies and %d replicas; pairing up to the shorter list",
+                            name,
+                            len(concs),
+                            len(replicas_values),
+                        )
+                    replica_pairs = list(zip(concs, replicas_values))
+                else:
+                    replica_pairs = [(conc, rep) for conc in concs for rep in replicas_values]
+                n_images = len(_load_images(body, suite))
+                for conc, replicas_value in replica_pairs:
+                    if conc_filter and conc not in conc_filter:
+                        continue
+                    for repeat in range(repeat_count):
+                        plan.append(
+                            Trial(
+                                operation=name,
+                                concurrency=conc,
+                                slots=0,
+                                requests=n_images * replicas_value,
+                                repeat=repeat,
+                                replicas=replicas_value,
+                                isolation=resolve_isolation(suite.provider, suite.isolation),
+                                timeouts=suite.timeouts,
+                                readiness=suite.readiness,
+                                verification=Verification(
+                                    mode=body.get("verify") or suite.verification.mode,
+                                    samples=suite.verification.samples,
+                                    strict=suite.verification.strict,
+                                ),
+                                body_index=body_index,
+                            )
+                        )
+                continue
             reqs_raw = body.get("requests")
             reqs = [int(r) for r in _one_or_list(reqs_raw)] if reqs_raw is not None else None
             pairs: list[tuple[int, int | None]] = []
@@ -393,7 +436,7 @@ def workload_for(suite: SuiteConfig, trial: Trial) -> Workload:
         restore_source=body.get("restore_source", "shared"),
         verify=trial.verification.mode,
         images=images,
-        replicas=int(body.get("replicas", 1)),
+        replicas=trial.replicas,
     )
 
 

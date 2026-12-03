@@ -235,7 +235,7 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "recycle": body.get("recycle"),
         "restore_source": body.get("restore_source", "shared"),
         "images": list(workload_for(suite, trial).images),
-        "replicas": int(body.get("replicas", 1)),
+        "replicas": trial.replicas,
     }
 
 

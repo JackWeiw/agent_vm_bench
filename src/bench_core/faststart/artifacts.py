@@ -54,39 +54,52 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
     """One flat row per trial: meta + all calibers + outcome -- the summary shape.
 
     Used for both the per-batch ``summary.json`` and the run-root
-    ``summary.csv`` so the two surfaces read identically.
+    ``summary.csv`` so the two surfaces read identically. Column order is
+    deliberate: the identity (operation/concurrency/requests), the operation's
+    own percentiles, the test-window total and the per-sandbox amortized time
+    come first; everything else (other calibers, success counts, flags)
+    follows.
     """
+    stats = _flat_stats(summary)
     row = {
         "operation": summary.get("operation"),
         "concurrency": summary.get("concurrency"),
         "requests": summary.get("requests"),
-        "repeat": summary.get("repeat"),
-        "attempted": summary.get("attempted"),
-        "succeeded": summary.get("succeeded"),
-        "failed": summary.get("failed"),
-        "throughput_ops_per_sec": summary.get("throughput_ops_per_sec"),
-        # Whole-trial wall clocks (unrelated to the per-op percentiles below).
-        "setup_sec": summary.get("setup_sec"),
-        "phase_wall_sec": summary.get("phase_wall_sec"),
-        # Start-to-end of the TEST PHASE only (the timed window). Preparation
-        # (setup) runs before it and cleanup (teardown) after it -- both are
-        # excluded here, exactly like per-call disposal is excluded from op_sec.
-        "total_sec": summary.get("total_sec"),
-        "teardown_sec": summary.get("teardown_sec"),
-        "probe_count": summary.get("probe_count"),
-        "probe_sec_sum": summary.get("probe_sec_sum"),
-        "dispose_error_count": summary.get("dispose_error_count"),
-        "usable_native_count": summary.get("usable_native_count"),
-        "usable_fallback_count": summary.get("usable_fallback_count"),
-        "usable_native_fraction": summary.get("usable_native_fraction"),
-        "sandbox_count": summary.get("sandbox_count"),
-        "scoped_cleanup": summary.get("scoped_cleanup"),
-        "leak_risk": summary.get("leak_risk"),
-        "valid": summary.get("valid"),
-        "invalid_reason": summary.get("invalid_reason"),
-        "trial_dir": trial_dir,
     }
-    row.update(_flat_stats(summary))
+    for stat in _STAT_KEYS:
+        row[f"op_sec_{stat}"] = stats.get(f"op_sec_{stat}")
+    row["total_sec"] = summary.get("total_sec")
+    row["sec_per_sandbox"] = summary.get("sec_per_sandbox")
+    row.update(
+        {
+            "repeat": summary.get("repeat"),
+            "attempted": summary.get("attempted"),
+            "succeeded": summary.get("succeeded"),
+            "failed": summary.get("failed"),
+            "throughput_ops_per_sec": summary.get("throughput_ops_per_sec"),
+            # Whole-trial wall clocks (unrelated to the per-op percentiles).
+            "setup_sec": summary.get("setup_sec"),
+            "phase_wall_sec": summary.get("phase_wall_sec"),
+            "teardown_sec": summary.get("teardown_sec"),
+            "probe_count": summary.get("probe_count"),
+            "probe_sec_sum": summary.get("probe_sec_sum"),
+            "dispose_error_count": summary.get("dispose_error_count"),
+            "usable_native_count": summary.get("usable_native_count"),
+            "usable_fallback_count": summary.get("usable_fallback_count"),
+            "usable_native_fraction": summary.get("usable_native_fraction"),
+            "sandbox_count": summary.get("sandbox_count"),
+            "scoped_cleanup": summary.get("scoped_cleanup"),
+            "leak_risk": summary.get("leak_risk"),
+            "valid": summary.get("valid"),
+            "invalid_reason": summary.get("invalid_reason"),
+            "trial_dir": trial_dir,
+        }
+    )
+    for prefix, _key in _CALIBERS:
+        if prefix == "op_sec":
+            continue
+        for stat in _STAT_KEYS:
+            row[f"{prefix}_{stat}"] = stats.get(f"{prefix}_{stat}")
     return row
 
 
@@ -179,6 +192,9 @@ def aggregate_trials(
         # Start-to-end of the TEST PHASE only; preparation and cleanup are
         # separate phases and stay out of this number.
         "total_sec": round(trials[0].phase_wall_sec, 3) if trials else 0.0,
+        # Amortized cost of one sandbox: the test window divided by the number
+        # of sandboxes the trial actually handled (created + prepared sources).
+        "sec_per_sandbox": (round(trials[0].phase_wall_sec / len(lifetimes), 3) if trials and lifetimes else None),
         "valid": trials[0].valid if trials else False,
         "invalid_reason": trials[0].invalid_reason if trials else None,
     }
@@ -302,12 +318,16 @@ _SUMMARY_COLUMNS = [
     "operation",
     "concurrency",
     "requests",
+    # The operation's own percentiles first (min/p50/p90/p95/p99/avg/max),
+    # then the test-window total and the per-sandbox amortized time.
+    *[f"op_sec_{stat}" for stat in _STAT_KEYS],
+    "total_sec",
+    "sec_per_sandbox",
     "repeat",
     "attempted",
     "succeeded",
     "failed",
     "throughput_ops_per_sec",
-    "total_sec",
     "setup_sec",
     "phase_wall_sec",
     "teardown_sec",
@@ -320,7 +340,7 @@ _SUMMARY_COLUMNS = [
     "invalid_reason",
     "trial_dir",
 ]
-_SUMMARY_COLUMNS += [f"{prefix}_{stat}" for prefix, _ in _CALIBERS for stat in _STAT_KEYS]
+_SUMMARY_COLUMNS += [f"{prefix}_{stat}" for prefix, _ in _CALIBERS if prefix != "op_sec" for stat in _STAT_KEYS]
 
 
 def write_summary_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
@@ -386,7 +406,8 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
             total = phase if total is None else total
             stats.append(
                 f"trial: prep={_fmt_sec(flat.get('setup_sec'))}s "
-                f"test={_fmt_sec(total)}s teardown={_fmt_sec(flat.get('teardown_sec'))}s"
+                f"test={_fmt_sec(total)}s teardown={_fmt_sec(flat.get('teardown_sec'))}s "
+                f"per_sandbox={_fmt_sec(flat.get('sec_per_sandbox'))}s"
                 "  (test = start-to-end of the timed window; prep + cleanup excluded)"
             )
         for stat_line in stats:
