@@ -43,12 +43,13 @@ def test_write_trial_artifacts_writes_the_batch_trio(tmp_path):
     for name in ("ops.jsonl", "summary.json", "sandboxes.csv"):
         assert (tmp_path / name).exists(), name
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
-    # The batch summary is the SLIM schema: p50/p95/p99/avg per caliber.
+    # The batch summary is the FULL row (IPC truth): every percentile is there.
     assert summary["attempted"] == 5
+    assert summary["api_min"] == pytest.approx(0.1)
     assert summary["api_p50"] == pytest.approx(0.3)
     assert summary["api_p99"] == pytest.approx(0.5)
+    assert summary["api_max"] == pytest.approx(0.5)
     assert summary["usable_p50"] == pytest.approx(0.6)
-    assert "api_min" not in summary
     assert summary["valid"] is True
     # total_sec = the timed window only (phase=1.0; setup/teardown excluded).
     assert summary["total_sec"] == pytest.approx(1.0)

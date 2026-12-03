@@ -1,8 +1,9 @@
 """faststart artifacts: two layers, all self-explanatory.
 
 Per batch (trial dir): ``ops.jsonl`` (raw truth, one row per timed call),
-``summary.json`` (this batch's slim summary -- p50/p95/p99/avg per caliber),
-``sandboxes.csv`` (this batch's per-sandbox rows).
+``summary.json`` (this batch's FULL row -- every percentile; the parent
+projects the run-root summary.csv/stats.csv from it), ``sandboxes.csv``
+(this batch's per-sandbox rows).
 Run root: ``summary.csv`` (the overall summary, same slim schema),
 ``stats.csv`` (the full percentile set: min/p50/p90/p95/p99/avg/max),
 ``sandboxes.csv`` (every sandbox of the run), ``report.txt`` (human summary).
@@ -95,15 +96,14 @@ def _flat_stats(summary: dict) -> dict:
     return out
 
 
-def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
-    """One flat row per trial: the single summary schema (SUMMARY_COLUMNS).
+def _full_row(summary: dict, trial_dir: str = "") -> dict:
+    """Every field a trial summary carries: metrics + the FULL percentile set.
 
-    Identity (operation/concurrency/requests/repeat/template), then every
-    caliber's percentiles, then the test-window total and the per-sandbox
-    amortized time, then counts/validity/metadata. ``tps`` is succeeded per
-    second of the timed window; all durations are seconds.
+    This is the IPC truth written to each batch's ``summary.json`` (the
+    subprocess child must hand the parent all percentiles, or process-isolated
+    trials would lose min/p90/max). Run-root tables are projections of it:
+    ``summary.csv`` keeps the slim set, ``stats.csv`` the full set.
     """
-    stats = _flat_stats(summary)
     row = {
         "operation": summary.get("operation"),
         "concurrency": summary.get("concurrency"),
@@ -131,8 +131,25 @@ def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
         "invalid_reason": summary.get("invalid_reason"),
         "trial_dir": trial_dir,
     }
-    row.update(stats)
+    row.update(_flat_stats(summary))
+    return row
+
+
+def flat_trial_row(summary: dict, trial_dir: str = "") -> dict:
+    """One slim row per trial (SUMMARY_COLUMNS) for summary.csv / --dry-run.
+
+    Identity (operation/concurrency/requests/repeat/template), then the slim
+    percentile set p50/p95/p99/avg per caliber, then tps / counts / window
+    totals. Full min/p90/max live in stats.csv.
+    """
+    row = _full_row(summary, trial_dir=trial_dir)
     return {key: row.get(key) for key in SUMMARY_COLUMNS}
+
+
+def flat_stats_row(summary: dict, trial_dir: str = "") -> dict:
+    """The full-percentile companion row (STATS_COLUMNS): min/p50/p90/p95/p99/avg/max."""
+    row = _full_row(summary, trial_dir=trial_dir)
+    return {key: row.get(key) for key in STATS_COLUMNS}
 
 
 def _op_row(result) -> dict:
@@ -342,32 +359,18 @@ def write_trial_artifacts(
         lifetimes=lifetimes,
         verify_mode=verify_mode,
     )
-    # The batch summary: one flat row (same shape as the run-root summary.csv
-    # row) so both summary surfaces read identically.
+    # The batch summary is the FULL row: the parent rebuilds both the slim
+    # summary.csv and the full stats.csv from it, so a process-isolated trial
+    # must hand every percentile (min/p90/max) across the child boundary.
     _atomic_write_text(
         trial_dir / "summary.json",
-        json.dumps(flat_trial_row(summary), indent=2, ensure_ascii=False) + "\n",
+        json.dumps(_full_row(summary), indent=2, ensure_ascii=False) + "\n",
     )
     write_sandboxes_csv(trial_dir / "sandboxes.csv", _sandbox_rows(result.results, lifetimes))
     return trial_dir / "summary.json"
 
 
 # ---------------------------------------------------------------- run-root artifacts
-def flat_stats_row(summary: dict, trial_dir: str = "") -> dict:
-    """The full-percentile companion row: every caliber's min/p50/p90/p95/p99/avg/max."""
-    stats = _flat_stats(summary)
-    row = {
-        "operation": summary.get("operation"),
-        "concurrency": summary.get("concurrency"),
-        "requests": summary.get("requests"),
-        "repeat": summary.get("repeat"),
-        "template": summary.get("template"),
-        "trial_dir": trial_dir,
-    }
-    row.update(stats)
-    return {key: row.get(key) for key in STATS_COLUMNS}
-
-
 def write_stats_csv(path: Path, summaries: list[dict], trial_dirs: list[str]) -> None:
     """stats.csv: one row per trial with the FULL percentile set per caliber.
 
@@ -424,10 +427,10 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
         #   usable= creation -> first probe success (create/restore/clone/resume only)
         #   alive = creation -> kill (the sandbox's total execution time)
         #   dispose = the per-call recycle teardown after the timed window
-        # Read through the flattened row: process-isolated trials come back as
-        # the child's flat summary.json (api_* at top level), in-process ones as
-        # the nested aggregate -- flat_trial_row accepts both.
-        flat = flat_trial_row(summary)
+        # Read through the FULL row: process-isolated trials come back as the
+        # child's full summary.json (all api_* at top level), in-process ones
+        # as the nested aggregate -- _full_row accepts both.
+        flat = _full_row(summary)
         stats = []
         for label, prefix in (
             ("api", "api"),

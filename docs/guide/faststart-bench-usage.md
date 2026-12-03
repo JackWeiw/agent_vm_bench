@@ -213,7 +213,8 @@ results/<run>/
   report.txt          <- human summary + [flags] risk markers
   plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
   <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   <- batch dir
-    summary.json       <- this batch summary (SAME flat schema as summary.csv)
+    summary.json       <- this batch's FULL row: every percentile (IPC truth;
+                       <-   the parent projects summary.csv/stats.csv from it)
     sandboxes.csv      <- this batch per-sandbox rows
     ops.jsonl          <- the single source of truth: one row per timed call
     driver.log         <- child stdout/stderr (process-isolated trials only)

@@ -213,7 +213,8 @@ results/<run>/                          ← run 根（整体）
   report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
   plan.json           ← 展开后的 trial 列表
   <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   ← 批次目录（b=body 序号，t=模板轴序号）
-    summary.json       ← 本批总结（与 summary.csv 同一扁平 schema）
+    summary.json       ← 本批 FULL 行：完整分位（子进程→父进程的 IPC 真相；
+                       ←   父进程据此投影 summary.csv / stats.csv）
     sandboxes.csv      ← 本批每沙箱行
     ops.jsonl          ← 唯一真相源：每次调用一行（含 sandbox_id）
     driver.log         ← 子进程 stdout/stderr（仅 process 隔离）
