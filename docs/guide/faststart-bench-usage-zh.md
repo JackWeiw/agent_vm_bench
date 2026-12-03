@@ -222,7 +222,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 ```
 results/<run>/                          ← run 根（整体）
   summary.csv         ← 整体总结：每 trial 一行（精简 schema）
-  stats.csv           ← 同样标识列 + 完整分位集（min/p50/p90/p95/p99/avg/max）
+  stats.csv           ← 同样标识列 + 完整分位集（min/p50/p90/p95/p99/avg/max）+ total_s
   sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
   report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
   plan.json           ← 展开后的 trial 列表
@@ -242,7 +242,7 @@ results/<run>/                          ← run 根（整体）
 - 性能（精简版，每个口径 `p50/p95/p99/avg`）：`api_*_s`=操作本身的 API
   调用；`usable_*_s`=创建→探测首次成功；`alive_*_s`=创建→销毁；`dispose_*_s`=逐请求
   回收耗时。完整 `min/p50/p90/p95/p99/avg/max` 在 `stats.csv`（标识列相同），
-  主表不用横向滚动 50 列。
+  主表不用横向滚动 50 列；`stats.csv` 的标识列相同，另带 `total_s`。
 - 窗口：`total_s`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
   不计入）；`s_per_sandbox`=`total_s / sandbox_count`；`tps`=成功数 / `total_s`。
 - 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_s`（准备）、

@@ -241,4 +241,5 @@ def test_write_summary_csv_is_the_overall_summary(tmp_path):
         "operation,concurrency,requests,repeat,template,body_index,trial_id,"
         "api_min_s,api_p50_s,api_p90_s,api_p95_s,api_p99_s,api_avg_s,api_max_s"
     )
+    assert stats_header.index("total_s") < stats_header.index("trial_dir")
     assert stats_header.endswith("trial_dir")

@@ -80,6 +80,7 @@ SUMMARY_COLUMNS = (
 STATS_COLUMNS = (
     *_SUMMARY_IDENTITY,
     *(f"{prefix}_{stat}_s" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
+    "total_s",
     "trial_dir",
 )
 

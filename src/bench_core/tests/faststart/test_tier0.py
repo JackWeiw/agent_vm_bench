@@ -67,5 +67,6 @@ def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
         "api_p99_s",
         "api_avg_s",
         "api_max_s",
+        "total_s",
     ):
         assert column in full_header

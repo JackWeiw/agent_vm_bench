@@ -222,7 +222,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 ```
 results/<run>/
   summary.csv         <- THE overall summary: one slim row per trial (one schema)
-  stats.csv           <- same identity, FULL percentile set (min/p50/p90/p95/p99/avg/max)
+  stats.csv           <- same identity, FULL percentile set (min/p50/p90/p95/p99/avg/max) + total_s
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
   plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
@@ -243,7 +243,8 @@ results/<run>/
   operation's own API call; `usable_*_s` = creation → first probe success;
   `alive_*_s` = creation → kill; `dispose_*_s` = per-call recycle teardown.
   The full `min/p50/p90/p95/p99/avg/max` set is in `stats.csv` (same identity
-  columns), so the main table never needs a 50-column horizontal scroll.
+  columns, plus `total_s`), so the main table never needs a 50-column
+  horizontal scroll.
 - Window: `total_s` = the TEST phase start-to-end (first request → end of the
   last wave; preparation and cleanup excluded); `s_per_sandbox` =
   `total_s / sandbox_count`; `tps` = succeeded / `total_s`.
