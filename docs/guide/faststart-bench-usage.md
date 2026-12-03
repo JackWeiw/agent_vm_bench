@@ -8,19 +8,19 @@ How it relates to the repo's other two workloads: `bench-core` runs task streams
 
 ## 1. Quick start (3 commands)
 
+`faststart-bench` is installed as a console script; `PYTHONPATH=src python3 -m bench_core.faststart.cli` is the source-tree fallback.
+
 ```bash
-cd /tmp/faststart-bench-wt        # the branch's worktree (or any checkout of it)
+# 1. Dry-run the fake smoke: no backend, no credentials, prints plan + matrix
+faststart-bench --suite config/faststart/smoke.yaml --provider fake \
+  --dry-run --output-root results/fs-smoke-plan
 
-# 1. Fake smoke: no backend or credentials needed, seconds, all 8 operations
-PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
+# 2. Run it: all 8 operations, seconds (Tier 0)
+faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# 2. Real backend (local AENV server, all 8 operations, ~1 minute; add --dry-run to preview)
-PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite.yaml --output-root results/fs-aenv
-
-# 3. Read the results: per-sandbox creation/usable/lifetime times
-column -s, -t < results/fs-aenv/sandboxes.csv | less -S
+# 3. Real backend: edit the provider block in suite.yaml first (template/host),
+#    then run (the shipped file points at a local AENV; all 8 operations, ~1 minute)
+faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
 ```
 
 What lands in `results/fs-aenv/` (real numbers from the 2026-12-01 live run):
@@ -31,15 +31,15 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-summary.csv (one row per trial; min/p50/p90/p95/p99/avg/max all in the columns; headers below abridged — real names look like op_sec_p50)
-operation  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
-create     1            0.017       0.229       0.229       0.028       0.1
-pause      1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 shows up
-resume     1            0.211       0.211       0.211       0.226       5.4
+summary.csv (one row per trial; every caliber carries min/p50/p90/p95/p99/avg/max)
+operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
+create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
+pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 shows up
+resume     1            0.211     0.211     0.211     0.226       5.4        0.3        0.3
 
-report.txt (percentile block per trial: op=the operation's own call time, usable=creation->usable, alive=total lifetime)
+report.txt (percentile block per trial: api=the operation's own call time, usable=creation->usable, alive=total lifetime)
 create  c=1  ok=4/4 tps=6.827 valid=True
-    op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
+    api:    min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
@@ -155,6 +155,8 @@ isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # calm-down after each trial's teardown (seconds)
 max_live: null                             # fail fast when the estimated live peak exceeds this
 base_config: null                          # optional external YAML with provider blocks; inline blocks win
+templates: null                            # optional template axis, e.g. ["t1", "t2"]:
+                                           #   each non-multi_image trial pins one template
 
 readiness:                                 # the DRIVER's readiness probe (providers never poll internally)
   enabled: true                            # false = no probe (usable_sec recorded as fallback)
@@ -192,7 +194,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 | `--dry-run` | validate + expand the plan + write plan.json, then exit — no backend calls |
 | `--max-live N` | refuse to run when the estimated live peak exceeds N |
 | `--cooldown-sec S` | calm-down after each trial's teardown, before the next trial (overrides the suite's `cooldown_sec`) |
-| `--strict` | unsupported operations/fields fail the run; the default skips them with a WARNING |
+| `--strict` | unsupported OPERATIONS fail the run; the default skips them with a WARNING. Boot fields (template/image/resources) the provider cannot honor are always fatal — a benchmark must not silently measure a different shape |
 | `--verify-stateful` | bump verify to `sample` for every operation with a verify check (explicit suite values win) |
 | `--dangerous-cleanup-all` | run the backend's global cleanup after the suite (may touch other sandboxes; off by default) |
 | `--no-vm-monitor` | accepted for symmetry (the host-monitor bracket is a P5 follow-up) |
@@ -205,23 +207,66 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ```
 results/<run>/
-  summary.csv         <- THE overall summary: one flat row per trial (all calibers)
+  summary.csv         <- THE overall summary: one flat row per trial (one schema)
   sandboxes.csv       <- every sandbox of the run (concatenated from batches)
   report.txt          <- human summary + [flags] risk markers
   plan.json           <- the expanded plan (dry-run writes only plan.json + report.txt)
-  <operation>/c<C>/r<R>/repeat-NN/   <- batch dir (this batch detail)
-    summary.json       <- this batch summary (flat: op_sec_min/p50/.../max)
-    sandboxes.csv      <- this batch per-sandbox startup times
+  <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   <- batch dir
+    summary.json       <- this batch summary (SAME flat schema as summary.csv)
+    sandboxes.csv      <- this batch per-sandbox rows
     ops.jsonl          <- the single source of truth: one row per timed call
     driver.log         <- child stdout/stderr (process-isolated trials only)
+```
 
-Which table for which question:
+### summary.csv columns (all durations in seconds)
 
-- "**What is the p99**" -> `summary.csv`: `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` columns.
-- "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch): `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
-- "**Drill into one call**" -> take the `sandbox_id` into the batch's `ops.jsonl`. Each row records its boot source: `template` for the template-based operations, `image` for multi_image (the other stays null).
-- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_sec` = the timed window (`phase_wall_sec`). Preparation (`setup_sec`, e.g. source sandboxes/snapshots) runs before the start and `teardown_sec` (cleanup/reaping) after the end -- both are recorded separately and never inside `total_sec`, same as per-call disposal is kept out of `op_sec`.
-- "**Cost per sandbox**" -> `summary.csv` `sec_per_sandbox` = `total_sec / sandbox_count` (the test window amortized over every sandbox the trial handled). The first columns are ordered for scanning: operation, concurrency, requests, the op percentiles (min/p50/p90/p95/p99/avg/max), `total_sec`, `sec_per_sandbox`; the remaining columns follow.
+- Identity: `operation`, `concurrency`, `requests`, `repeat`, `template`.
+- Performance, `min/p50/p90/p95/p99/avg/max` per caliber: `api_*` = the
+  operation's own API call; `usable_*` = creation → first probe success;
+  `alive_*` = creation → kill; `dispose_*` = per-call recycle teardown.
+- Window: `total_sec` = the TEST phase start-to-end (first request → end of the
+  last wave; preparation and cleanup excluded); `sec_per_sandbox` =
+  `total_sec / sandbox_count`; `tps` = succeeded / `total_sec`.
+- Counts / validity / metadata: `attempted`, `succeeded`, `failed`, `setup_sec`
+  (prepare), `teardown_sec` (cleanup), `sandbox_count`, `probe_count`,
+  `probe_sec_sum`, `dispose_error_count`, `usable_native_count`,
+  `usable_fallback_count`, `usable_native_fraction`, `scoped_cleanup`,
+  `leak_risk`, `valid`, `invalid_reason`, `trial_dir`.
+
+### sandboxes.csv columns
+
+Identity/context first: `operation`, `concurrency`, `repeat`, `body_index`,
+`trial_id`, `sandbox_id`, `origin` (prepare/request/verify), `template`, `image`,
+`replica`, `wave`, `cold_warm`; then performance `create_sec` (the creating
+call's api time), `usable_sec`, `alive_sec`; then `created_at`, `killed_at`,
+`probe_count`, `op_status`, `kill_status` (`ok` / `error` / `open` /
+`abandoned`).
+
+### Common questions
+
+- "**What is the p99**" -> `summary.csv`: `api_p99` / `usable_p99` / `alive_p99`.
+- "**What happened to THIS sandbox**" -> `sandboxes.csv` (root or batch):
+  `create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`.
+- "**Start to end of the TEST PHASE**" -> `summary.csv` `total_sec`. Preparation
+  (`setup_sec`, e.g. source sandboxes/snapshots) runs before the start and
+  `teardown_sec` (cleanup/reaping) after the end -- both are recorded separately
+  and never inside `total_sec`, same as per-call disposal is kept out of `api_*`.
+- "**Cost per sandbox**" -> `sec_per_sandbox` = `total_sec / sandbox_count`.
+- "**Drill into one call**" -> join the `sandbox_id` into the batch's
+  `ops.jsonl`; each row records its boot source (`template` or `image`).
+- "**Cold vs warm**" -> `waves` schedule marks wave 0 `cold` in `cold_warm`;
+  `schedule: flat` leaves it blank (no wave semantics).
+
+### "Numbers look off" checklist
+
+| Symptom | Likely cause | Where to look |
+|---|---|---|
+| trial invalid, `ok=-` | prepare failed / child died / probe budget expired | `invalid_reason`, batch `driver.log` |
+| `usable_fallback_count` > 0 | readiness probe disabled or never succeeded | `readiness:` block |
+| `kill_status=open` / `abandoned` | teardown could not reap (`abandoned` = kill workers still running) | `dispose_error_count`, `[flags]` |
+| `api_p99` >> `api_p50` | cold wave or backend tail latency | `cold_warm`, per-sandbox rows |
+| tps barely rises with concurrency | client saturation or too few requests | compare trials / `--estimate` |
+| numbers differ from a plain run | verify on, recycle on, or too short cooldown | suite settings, report |
 
 ### The sandbox ledger (per-sandbox execution times)
 
@@ -229,13 +274,17 @@ Which table for which question:
 the run created gets one row with its full execution window --
 `sandbox_id`, `origin` (prepare/request/verify), `created_at`/`killed_at`,
 `alive_sec` (creation -> kill), plus the creating call's `create_sec` /
-`usable_sec` and `kill_status` (`ok` / `error` / `open`). Sandboxes teardown
-could not kill still appear with `kill_status=open`, so a leaked sandbox is
-visible instead of vanishing. The run-root table is filterable by
-`operation` / `concurrency` / `repeat`; each batch also keeps its
-own copy.
+`usable_sec` and `kill_status`. One sandbox id = one row: a failed kill is
+updated in place by the teardown retry. Sandboxes teardown could not kill
+still appear with `kill_status=open`, and a teardown timeout with kill
+workers still running marks them `abandoned`, so a leaked sandbox is visible
+instead of vanishing.
 
-Timing calibers (never mixed): `api_sec` = the bare provider call (the summary column is `op_sec_*`); `usable_sec` = the driver probe's first success; `dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately. Percentiles count OK calls only; failures count toward the success rate, never the latency distribution.
+Timing calibers (never mixed): `api_sec` = the bare provider call (the summary
+columns are `api_*`); `usable_sec` = the driver probe's first success;
+`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` are all timed separately.
+Percentiles count OK calls only; failures count toward the success rate, never
+the latency distribution.
 
 ---
 

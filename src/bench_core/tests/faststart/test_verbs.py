@@ -125,3 +125,25 @@ def test_real_ids_pass_the_mock_guard():
     verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(), operation="create")
     result = verbs.create(1)
     assert result.status is Status.OK  # fake-1 is not a mock id
+
+
+def test_probe_bounds_each_exec_with_a_timeout():
+    """Every readiness exec gets the remaining probe budget as a timeout, so a
+    single hung exec cannot pin the worker past the probe deadline."""
+
+    class RecordingFake(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.exec_timeouts = []
+
+        def exec(self, inst, command, **kwargs):
+            self.exec_timeouts.append(kwargs.get("timeout"))
+            return super().exec(inst, command, **kwargs)
+
+    p = RecordingFake()
+    verbs = ProviderVerbs(p, CreateProfile(template="t1"), {}, Readiness(timeout_sec=5), operation="create")
+    result = verbs.create(0, slot=-1)
+    assert result.status is Status.OK
+    assert result.usable_sec is not None
+    assert p.exec_timeouts
+    assert all(timeout is not None and timeout >= 1 for timeout in p.exec_timeouts)

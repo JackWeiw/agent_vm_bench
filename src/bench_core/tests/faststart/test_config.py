@@ -322,3 +322,30 @@ operations:
     suite = load_suite(path)
     with pytest.raises(ValueError, match="schedule"):
         validate_suite(suite)
+
+
+def test_templates_axis_multiplies_trials(tmp_path):
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        "provider: fake\n"
+        "fake: {template: t0}\n"
+        "templates: [t1, t2]\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    validate_suite(suite)
+    plan = expand_plan(suite)
+    assert [(t.template, t.template_index) for t in plan] == [("t1", 0), ("t2", 1)]
+
+
+def test_templates_axis_needs_no_provider_block_template(tmp_path):
+    path = tmp_path / "suite.yaml"
+    path.write_text(
+        "provider: fake\n" "templates: [t1]\n" "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(path)
+    validate_suite(suite)
+    plan = expand_plan(suite)
+    assert [(t.template, t.template_index) for t in plan] == [("t1", 0)]

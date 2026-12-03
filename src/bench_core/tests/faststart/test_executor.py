@@ -4,6 +4,8 @@ from __future__ import annotations
 import threading
 import time
 
+import pytest
+
 from bench_core.faststart.executor import (
     MARKER_PATH,
     SourcePool,
@@ -383,3 +385,44 @@ def test_multi_image_flat_dispatches_everything_in_one_queue():
     assert {r.wave for r in result.results} == {-1}
     assert {r.image for r in result.results} == {"img-a", "img-b"}
     assert len(verbs.lifetimes()) == 4
+
+
+def test_failed_kill_is_updated_in_place_on_retry():
+    """A failed dispose keeps its ledger row; the teardown retry updates that
+    SAME row (one sandbox id = one row), never appends a duplicate."""
+
+    class FlakyKillFake(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.kill_calls = 0
+
+        def kill_one(self, inst):
+            self.kill_calls += 1
+            if self.kill_calls == 1:
+                raise RuntimeError("kill failed")
+            return super().kill_one(inst)
+
+    p = FlakyKillFake()
+    verbs = _verbs(p)
+    inst = p.create_one(1)
+    verbs.record_created(inst, "request")
+    with pytest.raises(RuntimeError):
+        verbs.kill(inst)
+    verbs.kill(inst)
+    records = verbs.lifetimes()
+    assert len(records) == 1
+    assert records[0]["sandbox_id"] == inst.id
+    assert records[0]["kill_status"] == "ok"
+    assert records[0]["alive_sec"] is not None
+
+
+def test_error_classification_matches_timeout_signatures_first():
+    from bench_core.faststart.executor import _classify_error
+
+    class ReadTimeout(Exception):
+        pass
+
+    assert _classify_error(ReadTimeout("read timed out")) is Status.TIMEOUT
+    assert _classify_error(TimeoutError()) is Status.TIMEOUT
+    assert _classify_error(ConnectionError("connection refused")) is Status.TRANSPORT
+    assert _classify_error(RuntimeError("quota exceeded")) is Status.QUOTA

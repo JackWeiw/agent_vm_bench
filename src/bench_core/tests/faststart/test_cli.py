@@ -135,7 +135,7 @@ def test_full_fake_run_writes_all_artifacts(tmp_path):
     ops = list((out / "create").rglob("ops.jsonl"))
     assert len(ops) == 1
     header = (out / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert "valid" in header and "op_sec_p99" in header
+    assert "valid" in header and "api_p99" in header
 
 
 def test_help_mentions_faststart_knobs():
@@ -348,3 +348,51 @@ def test_cooldown_sec_must_be_non_negative(tmp_path):
     )
     with pytest.raises(ValueError, match="cooldown_sec"):
         validate_suite(load_suite(suite_yaml))
+
+
+def test_templates_axis_reaches_artifacts(tmp_path):
+    """The optional template axis pins each trial to one template: the column
+    and the per-template trial dirs both show it."""
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "provider: fake\nfake: {template: t0}\ntemplates: [alpha, beta]\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
+    assert rc == 0
+    rows = list(csv.DictReader(open(out / "summary.csv", encoding="utf-8")))
+    assert {row["template"] for row in rows} == {"alpha", "beta"}
+    assert (out / "create" / "b0" / "t0").is_dir()
+    assert (out / "create" / "b0" / "t1").is_dir()
+
+
+def test_completed_trials_survive_a_later_crash(tmp_path, monkeypatch):
+    """Run-root artifacts are flushed after EVERY trial: a driver crash mid-run
+    must leave the already-finished trials in summary.csv/report.txt."""
+    from bench_core.faststart import runner as runner_mod
+
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "provider: fake\nfake: {template: t1}\n" "operations:\n  create: {concurrency: [1, 2], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    original = runner_mod._run_trial_inprocess
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        if calls["n"]:
+            raise RuntimeError("boom")
+        calls["n"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runner_mod, "_run_trial_inprocess", flaky)
+    out = tmp_path / "out"
+    rc = main(["--suite", str(suite), "--provider", "fake", "--output-root", str(out)])
+    assert rc == 1
+    rows = list(csv.DictReader(open(out / "summary.csv", encoding="utf-8")))
+    assert len(rows) == 2
+    assert rows[0]["valid"] == "True"  # the finished trial is still there
+    assert "driver_error" in (rows[1]["invalid_reason"] or "")
+    assert (out / "report.txt").exists()

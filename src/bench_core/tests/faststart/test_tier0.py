@@ -53,6 +53,6 @@ def test_fake_smoke_writes_per_sandbox_tables(tmp_path):
         assert column in sandboxes[0]
     # The overall summary.csv: every caliber's stats as columns.
     stats_header = (tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()[0]
-    for column in ("op_sec_min", "op_sec_p50", "op_sec_p95", "op_sec_p99", "alive_sec_p99"):
+    for column in ("api_min", "api_p50", "api_p95", "api_p99", "alive_p99"):
         assert column in stats_header
     assert len((tmp_path / "summary.csv").read_text(encoding="utf-8").splitlines()) == 10  # header + 9 trials

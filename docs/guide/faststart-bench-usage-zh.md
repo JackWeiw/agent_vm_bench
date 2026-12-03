@@ -8,19 +8,19 @@
 
 ## 1. 快速开始（3 条命令）
 
+`faststart-bench` 已安装为命令；`PYTHONPATH=src python3 -m bench_core.faststart.cli` 是源码树回退写法。
+
 ```bash
-cd /tmp/faststart-bench-wt        # 分支所在工作树（或任意检出本分支的目录）
+# ① fake 冒烟 dry-run：无需任何后端/凭证，直接看计划 + 能力矩阵
+faststart-bench --suite config/faststart/smoke.yaml --provider fake \
+  --dry-run --output-root results/fs-smoke-plan
 
-# ① fake 冒烟：无需任何后端/凭证，秒级，8 个操作全跑（先确认工具链）
-PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
+# ② 跑 fake 冒烟：8 个操作全跑，秒级（Tier 0）
+faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# ② 真实后端（本机 AENV 服务，8 个操作全跑，约 1 分钟；先加 --dry-run 看计划）
-PYTHONPATH=src python3 -m bench_core.faststart.cli \
-  --suite config/faststart/suite.yaml --output-root results/fs-aenv
-
-# ③ 看结果：每个沙箱的创建/可用/存活时间
-column -s, -t < results/fs-aenv/sandboxes.csv | less -S
+# ③ 真实后端：先改 suite.yaml 的 provider 块（模板/地址），再跑
+#    （内置指向本机 AENV；8 个操作全跑，约 1 分钟）
+faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
 ```
 
 跑完 `results/fs-aenv/` 里就是实测数据（2026-12-01 真机样例）：
@@ -31,15 +31,15 @@ sandbox_id          operation  create_sec  usable_sec  alive_sec  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
-summary.csv（每 trial 一行，min/p50/p90/p95/p99/avg/max 全在列；下面列名有删节，真实列名形如 op_sec_p50）
-operation  concurrency  op_p50      op_p95      op_p99      usable_p50  alive_p50
-create     1            0.017       0.229       0.229       0.028       0.1
-pause      1            0.068       0.068       0.068       —           5.1   ← hold_sec=5 可见
-resume     1            0.211       0.211       0.211       0.226       5.4
+summary.csv（每 trial 一行；每个口径都有 min/p50/p90/p95/p99/avg/max）
+operation  concurrency  api_p50   api_p95   api_p99   usable_p50  alive_p50  total_sec  sec_per_sandbox
+create     1            0.017     0.229     0.229     0.028       0.1        0.8        0.2
+pause      1            0.068     0.068     0.068     —           5.1        5.1        5.1   ← hold_sec=5 可见
+resume     1            0.211     0.211     0.211     0.226       5.4        0.3        0.3
 
-report.txt（每个 trial 附分位行：op=操作本身的耗时、usable=创建到可用、alive=沙箱总存活）
+report.txt（每个 trial 附分位行：api=操作本身的耗时、usable=创建到可用、alive=沙箱总存活）
 create  c=1  ok=4/4 tps=6.827 valid=True
-    op:     min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
+    api:    min=0.015 p50=0.017 p95=0.229 p99=0.229 max=0.229
     usable: min=0.026 p50=0.028 p95=0.241 p99=0.241 max=0.241
     alive:  min=0.1 p50=0.1 p95=0.1 p99=0.1 max=0.1
     dispose: min=0.02 p50=0.02 p95=0.03 p99=0.03 max=0.03
@@ -153,6 +153,8 @@ isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # 每个 trial 回收后、下一个开始前的 calm-down（秒）
 max_live: null                             # 估算存活峰值超限就 fail-fast
 base_config: null                          # 可选：外部 YAML 里放 provider 连接块；本文件同名块优先
+templates: null                            # 可选：模板轴，如 ["t1", "t2"]——非 multi_image
+                                           #   的每个 trial 固定一个模板
 
 readiness:                                 # 驱动自己的就绪探测（provider 一律不做内部等待）
   enabled: true                            # false = 不做探测（usable_sec 记 fallback）
@@ -190,7 +192,7 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 | `--dry-run` | 校验 + 展开计划 + 写 plan.json 后退出，不碰后端 |
 | `--max-live N` | 估算存活峰值 > N 直接拒绝（保护后端） |
 | `--cooldown-sec S` | 每个 trial 回收后、下一个开始前的 calm-down 秒数（覆盖 suite 的 `cooldown_sec`） |
-| `--strict` | 不支持的操作/字段直接失败；默认是跳过并 WARNING |
+| `--strict` | 不支持的操作直接失败；默认是跳过并 WARNING。provider 不支持的启动字段（template/image/resources）一律直接失败——benchmark 不能悄悄测成别的 shape |
 | `--verify-stateful` | 把有校验类型的操作默认提到 sample（suite 显式写的优先） |
 | `--dangerous-cleanup-all` | suite 结束后全局清理后端（可能波及别的沙箱，默认关） |
 | `--no-vm-monitor` | 保留参数（宿主监控是 P5 后续，尚未接线） |
@@ -205,31 +207,75 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 
 ```
 results/<run>/                          ← run 根（整体）
-  summary.csv         ← 整体总结：每 trial 一行，全口径 min/p50/p90/p95/p99/avg/max
+  summary.csv         ← 整体总结：每 trial 一行（唯一 schema）
   sandboxes.csv       ← 每沙箱总表：本 run 全部沙箱（各批次拼接）
   report.txt          ← 人读摘要：每 trial 分位行 + [flags] 风险标记
-  plan.json             ← 展开后的 trial 列表
-  <operation>/c<C>/r<R>/repeat-NN/   ← 批次目录（本批明细）
-    summary.json       ← 本批总结：扁平指标（op_sec_min/p50/…/max 等）
-    sandboxes.csv      ← 本批每沙箱启动时间表
+  plan.json           ← 展开后的 trial 列表
+  <operation>/b<B>/[t<T>/]c<C>/r<R>/repeat-NN/   ← 批次目录（b=body 序号，t=模板轴序号）
+    summary.json       ← 本批总结（与 summary.csv 同一扁平 schema）
+    sandboxes.csv      ← 本批每沙箱行
     ops.jsonl          ← 唯一真相源：每次调用一行（含 sandbox_id）
     driver.log         ← 子进程 stdout/stderr（仅 process 隔离）
+```
 
-怎么查：
+### summary.csv 列字典（所有时长单位：秒）
 
-- "**p99 是多少**" → `summary.csv` 的 `op_sec_p99` / `usable_sec_p99` / `alive_sec_p99` 列。
-- "**某个沙箱发生了什么**" → `sandboxes.csv`（run 根或批次均可）：`create_sec`/`usable_sec`/`alive_sec`/`cold_warm`/`kill_status`（ok/error/open）。
-- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` 查）。每行都记录启动来源：模板类操作的 `template`，multi_image 的 `image`（另一列留空）。
-- "**一个 trial 的测试阶段从开始到结束**" → `summary.csv` 的 `total_sec` = 计时窗口（`phase_wall_sec`）。准备阶段（`setup_sec`，如源沙箱/快照的创建）在开始之前、`teardown_sec`（回收/清理）在结束之后，二者都单独记录、不计入 `total_sec`——与逐调用回收不计入 `op_sec` 是同一原则。
-- "**单沙箱均摊时间**" → `summary.csv` 的 `sec_per_sandbox` = `total_sec / sandbox_count`（测试窗口摊到本 trial 处理的每个沙箱）。列顺序以便于扫读为准：operation、concurrency、requests、op 分位（min/p50/p90/p95/p99/avg/max）、`total_sec`、`sec_per_sandbox` 在前，其余列在后。
-- "**本批沙箱启动时间**" → 批次的 `sandboxes.csv`。
-- **人读摘要** → `report.txt`（含 min/p50/p95/p99/max 行 + 风险标记）。
+- 标识：`operation`、`concurrency`、`requests`、`repeat`、`template`。
+- 性能（每个口径各有 `min/p50/p90/p95/p99/avg/max`）：`api_*`=操作本身的 API
+  调用；`usable_*`=创建→探测首次成功；`alive_*`=创建→销毁；`dispose_*`=逐请求
+  回收耗时。
+- 窗口：`total_sec`=测试阶段从开始到结束（首个请求 → 最后一波结束；准备与回收
+  不计入）；`sec_per_sandbox`=`total_sec / sandbox_count`；`tps`=成功数 / `total_sec`。
+- 计数/有效性/元数据：`attempted`、`succeeded`、`failed`、`setup_sec`（准备）、
+  `teardown_sec`（回收）、`sandbox_count`、`probe_count`、`probe_sec_sum`、
+  `dispose_error_count`、`usable_native_count`、`usable_fallback_count`、
+  `usable_native_fraction`、`scoped_cleanup`、`leak_risk`、`valid`、
+  `invalid_reason`、`trial_dir`。
+
+### sandboxes.csv 列字典
+
+先标识/上下文：`operation`、`concurrency`、`repeat`、`body_index`、`trial_id`、
+`sandbox_id`、`origin`（prepare/request/verify）、`template`、`image`、`replica`、
+`wave`、`cold_warm`；再性能列 `create_sec`（创建调用的 api 时间）、`usable_sec`、
+`alive_sec`；最后 `created_at`、`killed_at`、`probe_count`、`op_status`、
+`kill_status`（`ok`/`error`/`open`/`abandoned`）。
+
+### 常见问题
+
+- "**p99 是多少**" → `summary.csv` 的 `api_p99` / `usable_p99` / `alive_p99`。
+- "**某个沙箱发生了什么**" → `sandboxes.csv`：`create_sec`/`usable_sec`/`alive_sec`/
+  `cold_warm`/`kill_status`。
+- "**测试阶段从开始到结束**" → `total_sec`（准备/回收分别记在
+  `setup_sec`/`teardown_sec`，不计入）。
+- "**单沙箱均摊**" → `sec_per_sandbox`。
+- "**单次调用明细**" → 批次的 `ops.jsonl`（按 `sandbox_id` join）。
+- "**冷/热对比**" → `waves` 模式下 wave 0 记 `cold`；`schedule: flat` 下
+  `cold_warm` 留空（无波次语义）。
+
+### "数字看起来不对"排查表
+
+| 现象 | 可能原因 | 看哪里 |
+|---|---|---|
+| trial 无效、`ok=-` | 准备失败 / 子进程退出 / 探测超时 | `invalid_reason`、批次 `driver.log` |
+| `usable_fallback_count` > 0 | 就绪探测关闭或从未成功 | `readiness:` 配置 |
+| `kill_status=open` / `abandoned` | teardown 没回收掉（`abandoned`=后台 kill 仍在跑） | `dispose_error_count`、`[flags]` |
+| `api_p99` 远大于 `api_p50` | 冷波或后端长尾 | `cold_warm`、逐沙箱行 |
+| 并发涨了 tps 不涨 | 客户端打满或请求太少 | 对比 trial / `--estimate` |
+| 与普通 run 数字差异大 | 开了 verify、recycle、cooldown 太短 | suite 配置、report |
 
 ### 沙箱台账（每个沙箱的执行时间，一等产物）
 
-`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与 `kill_status`（`ok`/`error`/`open`）。teardown 没能杀掉的沙箱以 `kill_status=open` 保留在表里——泄漏可见，不会消失。run 根的总表可按 `operation`/`concurrency`/`repeat` 过滤；每个批次目录也保留自己那份。
+`sandboxes.csv` 是独立的一等产物：本 run 创建的每个沙箱一行，记录完整执行窗口——
+`sandbox_id`、`origin`（prepare/request/verify）、`created_at`/`killed_at`、
+`alive_sec`（创建→销毁），外加创建调用的 `create_sec`/`usable_sec` 与
+`kill_status`。一个 sandbox_id 只有一行：kill 失败后 teardown 重试会更新同一行。
+teardown 没能杀掉的沙箱以 `kill_status=open` 保留；teardown 超时且后台 kill
+仍在跑时记 `abandoned`——泄漏可见，不会消失。
 
-计时口径（互不掺水）：`api_sec`=provider 调用本身（summary 列名 `op_sec_*`）；`usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入成功率但不进时延分布。
+计时口径（互不掺水）：`api_sec`=provider 调用本身（summary 列名 `api_*`）；
+`usable_sec`=驱动探测首次成功；`dispose_sec`/`verify_sec`/`setup_sec`/
+`teardown_sec` 全部独立计时，绝不混入操作时延。百分位只统计成功调用；失败计入
+成功率但不进时延分布。
 
 ---
 
