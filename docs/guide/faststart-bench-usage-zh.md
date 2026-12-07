@@ -169,6 +169,10 @@ aenv:
 provider: aenv                             # 用哪个后端
 isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # 每个 trial 回收后、下一个开始前的 calm-down（秒）
+warmup:                                    # 每个 trial 计时前，先预热“本 trial 要测的操作”
+  enabled: true                            # 代码默认关；随货 suite 默认开
+  requests: 1                              # 预热请求数（数字，或 auto = 跟随该 trial 的 requests）
+  concurrency: 1                           # 预热并发（数字，或 auto = 跟随该 trial 的 concurrency）
 max_live: null                             # 估算存活峰值超限就 fail-fast
 base_config: null                          # 可选：外部 YAML 里放 provider 连接块；本文件同名块优先
 templates: null                            # 可选：模板轴，如 ["t1", "t2"]
@@ -200,6 +204,8 @@ verification:                              # default_mode: none|sample|all, samp
 
 校验规则是操作表驱动的、写错就报错：`hold_sec` 只允许 pause/resume；镜像相关键只允许 multi_image；`recycle` 只允许可回收操作；pause/resume 强制 `iterations=1` 且 `requests<=slots`（一个源只服务一次）；`verify` 只允许有校验类型的操作。
 
+`warmup` 是“同操作预热”：每个 trial 计时前，驱动在同一个子进程、同一个 client 上，把本 trial 要测的操作（create→create、snapshot→snapshot、pause→pause…）先执行 1 次或 `requests` 次；预热使用一次性源/产物（create/clone/restore 产物立即回收，snapshot/pause/resume 用专用源），只负责把连接和后端路径暖起来，**不计入任何测量统计**：ops.jsonl 里的预热行带 `warmup` 标记，sandboxes.csv 的 origin 为 `warmup`/`warmup_source`，stats.csv / report.txt 的 `warmup_*` 字段标注 excluded。预热失败 → 该 trial 直接 invalid，不发任何测量请求（与参考 lifecycle harness 一致）。成本：每 trial 多一次同操作调用；`auto/auto` 约等于翻倍。和只测控制面的工具对比时：预热开、`readiness.enabled: false`、`requests == concurrency`；`--warmup N` / `--no-warmup` 可覆盖 suite。
+
 ### 多规格：模板轴（templates）
 
 顶层 `templates:` 列表会让所有非 multi_image 操作按模板轴做笛卡尔积；每个 trial 固定一个模板，`plan.json` / `summary.csv` / `stats.csv` / `sandboxes.csv` 都有 `template` 列：
@@ -224,6 +230,7 @@ operations:
 faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
+                [--warmup N] [--no-warmup]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
                 [--log-level {debug,info,warning}]
 ```
@@ -240,6 +247,8 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 | `--dry-run` | 校验 + 展开计划，打印计划表并写 plan.json + report.txt 后退出，不碰后端 |
 | `--max-live N` | 估算存活峰值 > N 直接拒绝（保护后端） |
 | `--cooldown-sec S` | 每个 trial 回收后、下一个开始前的 calm-down 秒数（覆盖 suite 的 `cooldown_sec`） |
+| `--warmup N` | 覆盖本次 run 的 `warmup.requests`（0=关闭；保留 suite 的预热并发） |
+| `--no-warmup` | 本次 run 关闭 suite 的逐 trial 预热 |
 | `--strict` | 不支持的操作直接失败；默认是跳过并 WARNING。provider 不支持的启动字段（template/image/resources）一律直接失败——benchmark 不能悄悄测成别的 shape |
 | `--verify-stateful` | 把有校验类型的操作默认提到 sample（suite 显式写的优先） |
 | `--dangerous-cleanup-all` | suite 结束后全局清理后端（可能波及别的沙箱，默认关） |

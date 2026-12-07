@@ -399,6 +399,21 @@ class Verification:
 
 
 @dataclass(frozen=True)
+class Warmup:
+    """Per-trial warm-up of the SAME operation the trial is about to measure.
+
+    The warm-up runs inside the trial's own process (same provider client,
+    same connection pool) before the timed window and is excluded from every
+    statistic. ``requests``/``concurrency`` accept ``"auto"`` in the suite and
+    are resolved per trial; a Trial always carries concrete integers.
+    """
+
+    enabled: bool = False
+    requests: int = 1
+    concurrency: int = 1
+
+
+@dataclass(frozen=True)
 class Trial:
     """One point of the swept matrix: operation x concurrency x repeat."""
 
@@ -421,6 +436,9 @@ class Trial:
     # trial pins one; index is its position in that list (-1 = no axis).
     template: str | None = None
     template_index: int = -1
+    # Same-operation warm-up, resolved for THIS trial (suite "auto" already
+    # turned into the trial's own requests/concurrency). Disabled by default.
+    warmup: Warmup = field(default_factory=Warmup)
 
 
 @dataclass
@@ -475,3 +493,12 @@ class TrialResult:
     valid: bool = False
     invalid_reason: str | None = None
     timed_out: bool = False
+    # Same-operation warm-up: excluded from every measured statistic above;
+    # kept here so artifacts can report what was warmed and why it failed.
+    warmup_results: list[OpResult] = field(default_factory=list)
+    warmup_enabled: bool = False
+    warmup_requests: int = 0
+    warmup_concurrency: int = 0
+    warmup_status: str = "disabled"  # disabled | ok | failed
+    warmup_sec: float = 0.0
+    warmup_error: str | None = None

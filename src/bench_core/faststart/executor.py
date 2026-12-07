@@ -33,12 +33,19 @@ from bench_core.faststart.model import (
     Verification,
     VerifyCheck,
     VerifyStatus,
+    Warmup,
     Workload,
 )
 from bench_core.faststart.verbs import ProviderVerbs
 from env_provider import CreateProfile
 
 logger = logging.getLogger(__name__)
+
+# Warm-up calls use indices far above every measured/prepare index. Providers
+# key state (and docker names containers) by index; a dedicated range means a
+# warm-up product that lingers for a moment can never overwrite a measured
+# sandbox's entry or container name.
+_WARMUP_INDEX_BASE = 1_000_000
 
 # Marker file used by the opt-in verification checks (written during prepare,
 # checked inside the produced sandbox). A provider that "restores" without
@@ -170,14 +177,25 @@ class SourcePool:
 
 
 # --------------------------------------------------------------------- prepare
-def prepare(source: Source, wl: Workload, verbs: ProviderVerbs, pool: SourcePool, token: str) -> None:
+def prepare(
+    source: Source,
+    wl: Workload,
+    verbs: ProviderVerbs,
+    pool: SourcePool,
+    token: str,
+    *,
+    origin: str = "prepare",
+    index_base: int = 0,
+) -> None:
     """Create (and checkpoint/pause) the source fleet; untimed, marker-stamped.
 
     Raises on the first failed slot so run_trial can mark the trial invalid and
-    let teardown reap the sources that did get created.
+    let teardown reap the sources that did get created. ``origin`` and
+    ``index_base`` let the warm-up phase build its own throwaway source fleet
+    in a separate index range.
     """
     for i in range(wl.slots):
-        result = verbs.create(i, i, origin="prepare")
+        result = verbs.create(index_base + i, i, origin=origin)
         inst = result.target
         pool.source(i).instance = inst
         if result.status is not Status.OK or inst is None:
@@ -197,23 +215,25 @@ def prepare(source: Source, wl: Workload, verbs: ProviderVerbs, pool: SourcePool
 
 
 # --------------------------------------------------------------------- invoke / dispose
-def _invoke(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: SourcePool) -> OpResult:
+def _invoke(
+    op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: SourcePool, origin: str = "request"
+) -> OpResult:
     slot = pool.source(req.slot) if 0 <= req.slot < len(pool.sources) else None
     verb = op.verb
     if verb.value == "create":
         profile = CreateProfile(template=None, image=req.image) if req.image else None
-        return verbs.create(req.index, req.slot, profile=profile)
+        return verbs.create(req.index, req.slot, profile=profile, origin=origin)
     if verb.value == "snapshot":
         with pool.slot_guard(req.slot):
             return verbs.snapshot(req.index, slot.instance)
     if verb.value == "restore":
-        return verbs.restore(req.index, slot.snapshot_ref, req.slot)
+        return verbs.restore(req.index, slot.snapshot_ref, req.slot, origin=origin)
     if verb.value == "rollback":
         with pool.slot_guard(req.slot):
             return verbs.rollback(req.index, slot.instance, slot.snapshot_ref)
     if verb.value == "clone":
         with pool.slot_guard(req.slot):
-            return verbs.clone(req.index, slot.instance, req.slot)
+            return verbs.clone(req.index, slot.instance, req.slot, origin=origin)
     if verb.value == "pause":
         result = verbs.pause(req.index, slot.instance)
         pool.mark_consumed(req.slot)
@@ -304,11 +324,17 @@ def _dispose(op: Op, result: OpResult, wl: Workload, verbs: ProviderVerbs, pool:
 
 
 def _apply(
-    op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, pool: SourcePool, timeouts: Timeouts
+    op: Op,
+    req: OpRequest,
+    wl: Workload,
+    verbs: ProviderVerbs,
+    pool: SourcePool,
+    timeouts: Timeouts,
+    origin: str = "request",
 ) -> OpResult:
     t0 = time.perf_counter()
     try:
-        result = _invoke(op, req, wl, verbs, pool)
+        result = _invoke(op, req, wl, verbs, pool, origin=origin)
     except Exception as exc:  # noqa: BLE001 -- one failure must not abort the trial
         logger.warning("[%s] request %d failed: %s: %s", op.name, req.index, type(exc).__name__, str(exc)[:120])
         return _error_result(op, req, wl, verbs, t0, exc)
@@ -509,6 +535,137 @@ def _build_waves(op: Op, wl: Workload) -> list[list[OpRequest]]:
     return [[OpRequest(index=i + offset, slot=(i % wl.slots) if wl.slots else -1) for i in range(wl.requests or 0)]]
 
 
+# --------------------------------------------------------------------- warm-up
+@dataclass
+class WarmupOutcome:
+    """Result of the untimed same-operation warm-up inside one trial."""
+
+    status: str
+    sec: float
+    error: str | None
+    results: list[OpResult]
+    requests: int
+    concurrency: int
+
+
+def _warmup_workload(op: Op, wl: Workload, warmup: Warmup) -> Workload:
+    """The warm-up's load shape: the trial's operation at warmup requests/concurrency.
+
+    Source-based operations get a throwaway source fleet: one source per
+    request where a call consumes its source (pause/resume), otherwise
+    min(requests, concurrency) sources shared exactly like the measured trial.
+    Products are recycled immediately, so live sandboxes stay bounded by the
+    in-flight count.
+    """
+    requests = max(1, int(warmup.requests))
+    concurrency = max(1, min(int(warmup.concurrency), requests))
+    if op.source is Source.NONE:
+        slots = 0
+    elif op.source_uses == 1:
+        slots = requests
+    else:
+        slots = max(1, min(requests, concurrency))
+    return Workload(
+        concurrency=concurrency,
+        slots=slots,
+        requests=requests,
+        hold_sec=0.0,
+        recycle=True,
+        schedule=wl.schedule,
+        restore_source=wl.restore_source,
+        verify="none",
+        images=wl.images,
+        replicas=wl.replicas,
+        flat=wl.flat,
+    )
+
+
+def _warmup_requests(op: Op, wl: Workload, wlw: Workload) -> list[OpRequest]:
+    """Warm-up requests in the dedicated index range (never colliding with
+    measured/prepare indices); multi_image images round-robin."""
+    n = wlw.requests or 0
+    if op.source is Source.NONE:
+        if wl.images:
+            images = list(wl.images)
+            return [
+                OpRequest(
+                    index=_WARMUP_INDEX_BASE + i,
+                    image=images[i % len(images)],
+                    replica=i // len(images),
+                    wave=-1 if wl.flat else 0,
+                )
+                for i in range(n)
+            ]
+        return [OpRequest(index=_WARMUP_INDEX_BASE + i) for i in range(n)]
+    return [OpRequest(index=_WARMUP_INDEX_BASE + wlw.slots + i, slot=i % wlw.slots) for i in range(n)]
+
+
+def run_warmup(
+    op: Op, warmup: Warmup, wl: Workload, verbs: ProviderVerbs, timeouts: Timeouts, token: str
+) -> WarmupOutcome:
+    """One untimed same-operation warm-up, excluded from every measured statistic.
+
+    Like the reference lifecycle benchmark, the warm-up must fully succeed
+    before a measured request starts; it warms the client connections and the
+    backend path in the SAME process the timed window will use. Warm-up
+    products are recycled as they complete; its dedicated sources/checkpoints
+    are torn down here so the measured trial starts from a clean namespace.
+    """
+    started = time.perf_counter()
+    wlw = _warmup_workload(op, wl, warmup)
+    pool = SourcePool(wlw.slots)
+    results: list[OpResult] = []
+    status = "ok"
+    error: str | None = None
+
+    def _fail(message: str) -> None:
+        nonlocal status, error
+        status = "failed"
+        if error is None:
+            error = message
+
+    try:
+        try:
+            prepare(op.source, wlw, verbs, pool, token, origin="warmup_source", index_base=_WARMUP_INDEX_BASE)
+        except Exception as exc:  # noqa: BLE001 -- a failed warm-up invalidates the trial
+            _fail(f"prepare: {type(exc).__name__}: {exc}")
+        if status == "ok":
+            requests = _warmup_requests(op, wl, wlw)
+            deadline = time.monotonic() + timeouts.trial_sec
+            results, timed_out = pump(
+                requests,
+                wlw.concurrency,
+                deadline,
+                lambda req: _apply(op, req, wlw, verbs, pool, timeouts, origin="warmup"),
+            )
+            failed = [r for r in results if r.status is not Status.OK]
+            if timed_out or failed or len(results) != len(requests):
+                if failed:
+                    first = failed[0]
+                    _fail(f"{first.status.value}: {first.error_type}: {first.error}")
+                elif timed_out:
+                    _fail("warm-up deadline exceeded")
+                else:
+                    _fail("warm-up requests missing")
+    except Exception as exc:  # noqa: BLE001 -- never let warm-up machinery abort the trial silently
+        logger.exception("warm-up crashed")
+        _fail(f"crash: {type(exc).__name__}: {exc}")
+    finally:
+        teardown_errors = pool.teardown(verbs, timeout_sec=timeouts.teardown_sec)
+        if teardown_errors:
+            # Unreaped warm-up resources share the namespace the measured
+            # trial is about to use; that makes the measurement untrustworthy.
+            _fail(f"teardown: {teardown_errors[0]}")
+    return WarmupOutcome(
+        status=status,
+        sec=time.perf_counter() - started,
+        error=None if error is None else str(error)[:300],
+        results=results,
+        requests=int(warmup.requests),
+        concurrency=int(warmup.concurrency),
+    )
+
+
 def run_trial(
     op: Op,
     wl: Workload,
@@ -516,13 +673,28 @@ def run_trial(
     timeouts: Timeouts,
     readiness: Readiness,
     verification: Verification,
+    warmup: Warmup | None = None,
 ) -> TrialResult:
-    """One trial: prepare -> pump -> verify -> teardown, with every phase timed separately."""
+    """One trial: warm-up -> prepare -> pump -> verify -> teardown, every phase timed separately."""
     wl = _maybe_relax_recycle_for_verification(op, wl, verification)
     pool = SourcePool(wl.slots)
     result = TrialResult()
     token = f"faststart-{time.time_ns()}"
     try:
+        if warmup is not None and warmup.enabled and int(warmup.requests) > 0:
+            outcome = run_warmup(op, warmup, wl, verbs, timeouts, token)
+            result.warmup_enabled = True
+            result.warmup_requests = int(warmup.requests)
+            result.warmup_concurrency = int(warmup.concurrency)
+            result.warmup_status = outcome.status
+            result.warmup_sec = outcome.sec
+            result.warmup_error = outcome.error
+            result.warmup_results = outcome.results
+            if outcome.status != "ok":
+                # Same contract as the reference harness: a failed warm-up
+                # means no measured request starts.
+                result.invalid_reason = f"warmup_failed: {outcome.error}"[:200]
+                return result
         setup_started = time.perf_counter()
         try:
             prepare(op.source, wl, verbs, pool, token)

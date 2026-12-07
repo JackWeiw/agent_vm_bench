@@ -28,6 +28,7 @@ from bench_core.faststart.model import (
     Timeouts,
     Trial,
     Verification,
+    Warmup,
     Workload,
 )
 from env_provider import CreateProfile
@@ -76,6 +77,9 @@ class SuiteConfig:
     readiness: Readiness = field(default_factory=Readiness)
     timeouts: Timeouts = field(default_factory=Timeouts)
     verification: Verification = field(default_factory=Verification)
+    # Same-operation warm-up defaults (code default OFF; the shipped suite
+    # opts in). "auto" requests/concurrency are resolved per trial.
+    warmup: Warmup = field(default_factory=Warmup)
     # What create-style operations boot: derived from the selected provider
     # block's template/image. multi_image overrides it per request.
     boot: CreateProfile = field(default_factory=CreateProfile)
@@ -106,6 +110,50 @@ def _readiness(raw: dict) -> Readiness:
         timeout_sec=float(raw.get("timeout_sec", 300)),
         probe_command=raw.get("probe_command", "true"),
     )
+
+
+def _warmup(raw) -> Warmup:
+    """Parse the suite-level warmup block (``true``/``false`` or a mapping).
+
+    A present block defaults to enabled: writing ``warmup: {requests: 1}`` is
+    an explicit opt-in. ``requests: 0`` disables it. ``"auto"`` means "follow
+    the trial's own requests/concurrency" and is resolved by expand_plan.
+    """
+    if raw is None:
+        return Warmup()
+    if isinstance(raw, bool):
+        return Warmup(enabled=raw)
+    if not isinstance(raw, dict):
+        raise ValueError("warmup must be a mapping (enabled/requests/concurrency) or a bool")
+    unknown = set(raw) - {"enabled", "requests", "concurrency"}
+    if unknown:
+        raise ValueError(f"warmup: unknown keys {sorted(unknown)}")
+    requests = raw.get("requests", 1)
+    if requests != "auto":
+        requests = int(requests)
+        if requests < 0:
+            raise ValueError("warmup.requests must be >= 0 (0 disables the warm-up)")
+    concurrency = raw.get("concurrency", 1)
+    if concurrency != "auto":
+        concurrency = int(concurrency)
+        if concurrency < 1:
+            raise ValueError("warmup.concurrency must be >= 1")
+    return Warmup(enabled=bool(raw.get("enabled", True)), requests=requests, concurrency=concurrency)
+
+
+def resolve_warmup(base: Warmup, requests: int, concurrency: int) -> Warmup:
+    """Pin one trial's warm-up to concrete numbers (``auto`` reads the trial).
+
+    The warm-up always mirrors the trial's own operation; only its size is
+    configurable. A request count that resolves to zero disables it.
+    """
+    if not base.enabled or base.requests == 0:
+        return Warmup()
+    warm_requests = requests if base.requests == "auto" else int(base.requests)
+    warm_concurrency = concurrency if base.concurrency == "auto" else int(base.concurrency)
+    if warm_requests <= 0:
+        return Warmup()
+    return Warmup(enabled=True, requests=warm_requests, concurrency=max(1, warm_concurrency))
 
 
 def _boot_spec(raw: dict, provider: str) -> CreateProfile:
@@ -193,6 +241,7 @@ def load_suite(path: str | Path) -> SuiteConfig:
             samples=int(v.get("samples", 3)),
             strict=bool(v.get("strict", True)),
         ),
+        warmup=_warmup(raw.get("warmup")),
         boot=_boot_spec(raw, raw.get("provider", "fake")),
         templates=[str(item).strip() for item in templates],
         operations=operations,
@@ -220,6 +269,10 @@ def validate_suite(suite: SuiteConfig) -> None:
         raise ValueError(f"unknown operations: {sorted(unknown_ops)}")
     if suite.cooldown_sec < 0:
         raise ValueError("cooldown_sec must be >= 0")
+    if suite.warmup.requests != "auto" and int(suite.warmup.requests) < 0:
+        raise ValueError("warmup.requests must be >= 0 (0 disables the warm-up)")
+    if suite.warmup.concurrency != "auto" and int(suite.warmup.concurrency) < 1:
+        raise ValueError("warmup.concurrency must be >= 1")
     for name, bodies in suite.operations.items():
         op = OPERATIONS[name]
         for body in bodies:
@@ -368,6 +421,7 @@ def expand_plan(
                                     samples=suite.verification.samples,
                                     strict=suite.verification.strict,
                                 ),
+                                warmup=resolve_warmup(suite.warmup, n_images * replicas_value, conc),
                                 body_index=body_index,
                             )
                         )
@@ -429,6 +483,7 @@ def expand_plan(
                                     samples=suite.verification.samples,
                                     strict=suite.verification.strict,
                                 ),
+                                warmup=resolve_warmup(suite.warmup, requests, conc),
                                 body_index=body_index,
                             )
                         )

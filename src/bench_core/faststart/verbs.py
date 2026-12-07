@@ -279,22 +279,22 @@ class ProviderVerbs:
         self.record_created(inst, origin)
         return self._result(request, slot, t0=t0, api_sec=api, inst=inst, usable=True)
 
-    def restore(self, request: int, ref: str, slot: int = -1) -> OpResult:
+    def restore(self, request: int, ref: str, slot: int = -1, *, origin: str = "request") -> OpResult:
         t0 = time.perf_counter()
         inst = self.provider.create_from_snapshot(
             ref, request, profile=self.boot, metadata=self.tags, probe_ready=False
         )
         _ensure_real(inst, "create_from_snapshot")
         api = time.perf_counter() - t0
-        self.record_created(inst, "request")
+        self.record_created(inst, origin)
         return self._result(request, slot, t0=t0, api_sec=api, inst=inst, usable=True)
 
-    def clone(self, request: int, inst: SandboxInstance, slot: int = -1) -> OpResult:
+    def clone(self, request: int, inst: SandboxInstance, slot: int = -1, *, origin: str = "request") -> OpResult:
         t0 = time.perf_counter()
         clone = self.provider.clone(inst, request, profile=self.boot, metadata=self.tags, probe_ready=False)
         _ensure_real(clone, "clone")
         api = time.perf_counter() - t0
-        self.record_created(clone, "request")
+        self.record_created(clone, origin)
         return self._result(request, slot, t0=t0, api_sec=api, inst=clone, usable=True)
 
     def snapshot(self, request: int, inst: SandboxInstance) -> OpResult:

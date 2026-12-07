@@ -20,6 +20,7 @@ from bench_core.faststart.model import (
     Timeouts,
     Trial,
     Verification,
+    Warmup,
     Workload,
 )
 from bench_core.faststart.preflight import _build_provider
@@ -50,6 +51,7 @@ def run_single(path: Path) -> int:
         timeouts=Timeouts(**raw.get("timeouts", {})),
         readiness=Readiness(**raw.get("readiness", {})),
         verification=Verification(**raw.get("verification", {})),
+        warmup=Warmup(**raw.get("warmup", {})),
         body_index=int(raw.get("body_index", 0)),
     )
     provider_name = raw.get("provider", "fake")
@@ -99,7 +101,13 @@ def run_single(path: Path) -> int:
         flat=bool(raw.get("flat", False)),
     )
     result = run_trial(
-        OPERATIONS[trial.operation], workload, verbs, trial.timeouts, trial.readiness, trial.verification
+        OPERATIONS[trial.operation],
+        workload,
+        verbs,
+        trial.timeouts,
+        trial.readiness,
+        trial.verification,
+        trial.warmup,
     )
     write_trial_artifacts(
         path.parent,

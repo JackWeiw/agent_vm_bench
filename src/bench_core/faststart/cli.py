@@ -21,7 +21,7 @@ from pathlib import Path
 import bench_core.faststart.workflow  # noqa: F401
 from bench_core.faststart import child, runner
 from bench_core.faststart.config import _boot_spec, expand_plan, load_suite, validate_suite
-from bench_core.faststart.model import OPERATIONS
+from bench_core.faststart.model import OPERATIONS, Warmup
 from bench_core.faststart.preflight import (
     _build_provider,
     _capability_matrix,
@@ -51,6 +51,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cooldown-sec", type=float, default=None, help="calm-down between trials (overrides the suite's cooldown_sec)"
     )
+    p.add_argument(
+        "--warmup",
+        type=int,
+        default=None,
+        metavar="N",
+        help="override warmup.requests (same-op per-trial warm-up; 0 disables)",
+    )
+    p.add_argument("--no-warmup", action="store_true", help="disable the suite's per-trial warm-up")
     p.add_argument("--dry-run", action="store_true", help="validate + plan + preflight only; no provider calls")
     p.add_argument("--run-trial", help="INTERNAL: run one resolved trial JSON as a child process")
     p.add_argument("--no-vm-monitor", action="store_true", help="reserved for the P5 host-monitor bracket")
@@ -88,16 +96,17 @@ def _plan_report(suite, plan, matrix: dict, estimate: dict) -> str:
     lines.append("")
     lines.append(
         f"{'operation':12} {'template':10} {'body':4} {'conc':6} {'slots':6} "
-        f"{'requests':9} {'iterations':11} {'repeat':7}"
+        f"{'requests':9} {'iterations':11} {'warmup':9} {'repeat':7}"
     )
     from bench_core.faststart.config import op_body
 
     for trial in plan:
         body = op_body(suite, trial)
+        warmup = f"{trial.warmup.requests}/{trial.warmup.concurrency}" if trial.warmup.enabled else "-"
         lines.append(
             f"{trial.operation:12} {(trial.template or '-'):10} {trial.body_index!s:4} "
             f"{trial.concurrency!s:6} {trial.slots!s:6} "
-            f"{trial.requests!s:9} {int(body.get('iterations', 1))!s:11} {trial.repeat!s:7}"
+            f"{trial.requests!s:9} {int(body.get('iterations', 1))!s:11} {warmup:9} {trial.repeat!s:7}"
         )
     lines.append("")
     lines.append(f"capability matrix: {json.dumps(matrix, ensure_ascii=False)}")
@@ -125,6 +134,14 @@ def main(argv: list[str] | None = None) -> int:
         suite.max_live = args.max_live
     if args.cooldown_sec is not None:
         suite.cooldown_sec = args.cooldown_sec
+    if args.no_warmup:
+        suite.warmup = Warmup(enabled=False)
+    if args.warmup is not None:
+        suite.warmup = Warmup(
+            enabled=args.warmup > 0,
+            requests=max(0, args.warmup),
+            concurrency=suite.warmup.concurrency,
+        )
     if args.verify_stateful:
         for name, bodies in suite.operations.items():
             if OPERATIONS[name].verify_check.value != "none":

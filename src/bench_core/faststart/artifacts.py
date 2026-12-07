@@ -81,6 +81,11 @@ STATS_COLUMNS = (
     *_SUMMARY_IDENTITY,
     *(f"{prefix}_{stat}_s" for prefix, _ in _CALIBERS for stat in _STAT_KEYS),
     "total_s",
+    "warmup_enabled",
+    "warmup_concurrency",
+    "warmup_requests",
+    "warmup_sec",
+    "warmup_status",
     "trial_dir",
 )
 
@@ -119,6 +124,7 @@ def _full_row(summary: dict, trial_dir: str = "") -> dict:
         "template": summary.get("template"),
         "body_index": summary.get("body_index"),
         "trial_id": summary.get("trial_id"),
+        "warmup": summary.get("warmup") or {},
         "total_sec": summary.get("total_sec"),
         "sec_per_sandbox": summary.get("sec_per_sandbox"),
         "tps": summary.get("tps", summary.get("throughput_ops_per_sec")),
@@ -150,6 +156,7 @@ def _csv_row(full: dict) -> dict:
     for prefix, _ in _CALIBERS:
         for stat in _STAT_KEYS:
             row[f"{prefix}_{stat}_s"] = full.get(f"{prefix}_{stat}")
+    warmup = full.get("warmup") or {}
     row.update(
         {
             "tps": full.get("tps"),
@@ -169,6 +176,11 @@ def _csv_row(full: dict) -> dict:
             "usable_native_fraction": full.get("usable_native_fraction"),
             "scoped_cleanup": full.get("scoped_cleanup"),
             "leak_risk": full.get("leak_risk"),
+            "warmup_enabled": warmup.get("enabled"),
+            "warmup_concurrency": warmup.get("concurrency"),
+            "warmup_requests": warmup.get("requests"),
+            "warmup_sec": warmup.get("sec"),
+            "warmup_status": warmup.get("status"),
             "valid": full.get("valid"),
             "invalid_reason": full.get("invalid_reason"),
             "trial_dir": full.get("trial_dir"),
@@ -195,12 +207,13 @@ def flat_stats_row(summary: dict, trial_dir: str = "") -> dict:
     return {key: row.get(key) for key in STATS_COLUMNS}
 
 
-def _op_row(result) -> dict:
+def _op_row(result, *, warmup: bool = False) -> dict:
     return {
         "operation": result.operation,
         "concurrency": result.concurrency,
         "request": result.request,
         "slot": result.slot,
+        "warmup": warmup,
         "sandbox_id": result.sandbox_id,
         "template": result.template,
         "image": result.image,
@@ -247,6 +260,20 @@ def aggregate_trials(
             key = r.status.value
             errors[key] = errors.get(key, 0) + 1
     lifetimes = lifetimes if lifetimes is not None else []
+    measured_lifetimes = [entry for entry in lifetimes if entry.get("origin") != "warmup"]
+    first = trials[0] if trials else None
+    warmup_results = list(first.warmup_results) if first is not None else []
+    warmup = {
+        "enabled": bool(first.warmup_enabled) if first is not None else False,
+        "requests": first.warmup_requests if first is not None else 0,
+        "concurrency": first.warmup_concurrency if first is not None else 0,
+        "status": first.warmup_status if first is not None else "disabled",
+        "sec": round(first.warmup_sec, 3) if first is not None else 0.0,
+        "error": first.warmup_error if first is not None else None,
+        "attempted": len(warmup_results),
+        "succeeded": sum(1 for r in warmup_results if r.status.value == "ok"),
+        "failed": sum(1 for r in warmup_results if r.status.value != "ok"),
+    }
     verify_count = sum(1 for r in results if r.verify_status is not VerifyStatus.NONE)
     return {
         "operation": operation,
@@ -275,8 +302,9 @@ def aggregate_trials(
         },
         "dispose_error_count": sum(1 for r in results if r.dispose_status == "error"),
         "errors": errors,
-        "sandbox_count": len(lifetimes),
-        "sandbox_alive_sec": _lifetime_percentiles(lifetimes),
+        "warmup": warmup,
+        "sandbox_count": len(measured_lifetimes),
+        "sandbox_alive_sec": _lifetime_percentiles(measured_lifetimes),
         "throughput_ops_per_sec": round(succeeded / trials[0].phase_wall_sec, 3)
         if trials and trials[0].phase_wall_sec
         else None,
@@ -288,7 +316,9 @@ def aggregate_trials(
         "total_sec": round(trials[0].phase_wall_sec, 3) if trials else 0.0,
         # Amortized cost of one sandbox: the test window divided by the number
         # of sandboxes the trial actually handled (created + prepared sources).
-        "sec_per_sandbox": (round(trials[0].phase_wall_sec / len(lifetimes), 3) if trials and lifetimes else None),
+        "sec_per_sandbox": (
+            round(trials[0].phase_wall_sec / len(measured_lifetimes), 3) if trials and measured_lifetimes else None
+        ),
         "valid": trials[0].valid if trials else False,
         "invalid_reason": trials[0].invalid_reason if trials else None,
     }
@@ -303,19 +333,20 @@ def _lifetime_percentiles(lifetimes: list[dict]) -> dict:
 def _sandbox_rows(results, lifetimes: list[dict]) -> list[dict]:
     """Join each sandbox's lifetime record with the call that produced it.
 
-    ``create_s`` / ``usable_s`` come from the producing OpResult (origin=request)
-    and are the API time of THAT operation -- create for a created sandbox,
-    restore/clone/resume for a restored/cloned/resumed one. Prepare-sourced
-    sandboxes (pause/resume/rollback sources, origin=prepare) were created
-    untimed before the window, so those columns stay empty -- ``alive_s`` is
-    always the sandbox's own creation->kill window.
+    ``create_s`` / ``usable_s`` come from the producing OpResult
+    (origin=request|warmup) and are the API time of THAT operation -- create
+    for a created sandbox, restore/clone/resume for a restored/cloned/resumed
+    one. Prepare-sourced sandboxes (origin=prepare) and warm-up sources
+    (origin=warmup_source) were created untimed before the window, so those
+    columns stay empty -- ``alive_s`` is always the sandbox's own
+    creation->kill window.
     """
     created = {r.sandbox_id: r for r in results if r.sandbox_id}
     rows = []
     for entry in lifetimes:
         sandbox_id = entry.get("sandbox_id", "")
         origin = entry.get("origin")
-        creating = created.get(sandbox_id) if origin == "request" else None
+        creating = created.get(sandbox_id) if origin in ("request", "warmup") else None
         wave = creating.wave if creating is not None else None
         rows.append(
             {
@@ -389,6 +420,12 @@ def write_trial_artifacts(
     trial_dir.mkdir(parents=True, exist_ok=True)
     lifetimes = lifetimes if lifetimes is not None else []
     with open(trial_dir / "ops.jsonl", "w", encoding="utf-8") as handle:
+        # Warm-up calls come first (they ran first) and are flagged so no
+        # downstream consumer mistakes them for measured requests.
+        for item in result.warmup_results:
+            item.operation = operation
+            item.concurrency = result.warmup_concurrency
+            handle.write(json.dumps(_op_row(item, warmup=True), ensure_ascii=False) + "\n")
         for item in result.results:
             item.operation = operation
             item.concurrency = concurrency
@@ -410,7 +447,9 @@ def write_trial_artifacts(
         trial_dir / "summary.json",
         json.dumps(_full_row(summary), indent=2, ensure_ascii=False) + "\n",
     )
-    write_sandboxes_csv(trial_dir / "sandboxes.csv", _sandbox_rows(result.results, lifetimes))
+    write_sandboxes_csv(
+        trial_dir / "sandboxes.csv", _sandbox_rows(list(result.results) + list(result.warmup_results), lifetimes)
+    )
     return trial_dir / "summary.json"
 
 
@@ -495,6 +534,13 @@ def write_report(path: Path, summaries: list[dict], matrix: dict) -> None:
                 f"test={_fmt_sec(flat.get('total_sec'))}s teardown={_fmt_sec(flat.get('teardown_sec'))}s "
                 f"per_sandbox={_fmt_sec(flat.get('sec_per_sandbox'))}s"
                 "  (test = start-to-end of the timed window; prep + cleanup excluded)"
+            )
+        warm = summary.get("warmup") or {}
+        if warm.get("enabled"):
+            stats.append(
+                f"warmup: {warm.get('status')} {summary['operation']} "
+                f"c={warm.get('concurrency')} requests={warm.get('requests')} "
+                f"{_fmt_sec(warm.get('sec'))}s (excluded from all measured statistics)"
             )
         for stat_line in stats:
             lines.append(f"    {stat_line}")

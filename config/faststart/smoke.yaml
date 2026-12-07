@@ -11,6 +11,9 @@
 provider: fake            # in-memory backend; no SDK required
 isolation: inprocess      # fake is trusted -- runs in this process (auto would also pick inprocess)
 
+warmup:
+  enabled: false          # Tier-0 toolchain smoke stays minimal; suite.yaml enables it
+
 fake:
   template: "1vcpu-1gib"  # the template the create-style ops boot (fake ignores the value;
                           # multi_image reads its images from smoke-images.txt instead)

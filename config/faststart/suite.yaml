@@ -14,6 +14,14 @@ provider: fake           # 默认 fake 开箱即跑（Tier 0，无 SDK/凭证）
 isolation: auto           # auto = fake/docker 进程内，其余每 trial 子进程（卡死可杀）
 cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前的 calm-down 秒数
                           # （回收抖动会影响下一批测量；--cooldown-sec 可覆盖）
+warmup:                   # 每个 trial 在计时窗口前，先预热“本 trial 要测的那个操作”
+                          # （如 create 就预热 create、snapshot 就预热 snapshot）；
+                          # 预热在同一子进程/同一 client 上执行，不计入任何统计。
+  enabled: true           # 全局开关；代码默认关，本套件默认开（--warmup N / --no-warmup 可覆盖）
+  requests: 1             # 预热请求数；数字，或 auto = 跟随该 trial 的 requests
+  concurrency: 1          # 预热并发；数字，或 auto = 跟随该 trial 的 concurrency
+                          # 预热失败 → 该 trial 直接 invalid（不发测量请求）；
+                          # 成本：每 trial 多 1 次同操作调用（高并发可设 auto/auto）
 max_live: null            # 可选：估算存活峰值超过它就拒绝运行（保护后端）
 # base_config: "bench.yaml" # 可选：provider 连接块放在外部 YAML（bench-core 同款
 #                           #   配置）；本文件里的同名 provider 块优先级更高

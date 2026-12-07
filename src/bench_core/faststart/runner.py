@@ -45,8 +45,11 @@ def _estimate(suite, plan: list[Trial]) -> dict:
     Operations that keep their products (recycle off -- multi_image by default,
     any op overridden) accumulate one live sandbox per REQUEST, not per worker:
     the peak must count all of them or the --max-live guard undercounts.
+    Warm-up requests are real requests too (counted) and their throwaway
+    sources/products add a transient peak before the measured phase.
     """
     live = 0
+    warmup_requests = 0
     for trial in plan:
         op = OPERATIONS[trial.operation]
         body = op_body(suite, trial)
@@ -54,12 +57,24 @@ def _estimate(suite, plan: list[Trial]) -> dict:
         keeps_products = not (recycle if recycle is not None else op.default_recycle)
         products = trial.requests if keeps_products else min(trial.requests, trial.concurrency)
         peak = trial.slots + products if trial.slots else products
+        if trial.warmup.enabled and trial.warmup.requests > 0:
+            warmup_requests += int(trial.warmup.requests)
+            if op.source.value != "none":
+                warm_slots = (
+                    int(trial.warmup.requests)
+                    if op.source_uses == 1
+                    else max(1, min(int(trial.warmup.requests), int(trial.warmup.concurrency)))
+                )
+            else:
+                warm_slots = 0
+            peak = max(peak, warm_slots + min(int(trial.warmup.requests), int(trial.warmup.concurrency)))
         live = max(live, peak)
-    requests = sum(t.requests for t in plan)
+    requests = sum(t.requests for t in plan) + warmup_requests
     return {
         "trials": len(plan),
         "live_peak": live,
         "total_requests": requests,
+        "warmup_requests": warmup_requests,
         "estimated_sec": round(requests * _ESTIMATED_SEC_PER_OP, 1),
     }
 
@@ -67,7 +82,7 @@ def _estimate(suite, plan: list[Trial]) -> dict:
 def _print_plan_table(suite, plan: list[Trial]) -> None:
     """Human-readable plan table for --dry-run / --estimate (one row per trial)."""
     logger.info(
-        "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-7s",
+        "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-9s %-7s",
         "operation",
         "template",
         "body",
@@ -75,12 +90,14 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
         "slots",
         "requests",
         "iterations",
+        "warmup",
         "repeat",
     )
     for trial in plan:
         body = op_body(suite, trial)
+        warmup = f"{trial.warmup.requests}/{trial.warmup.concurrency}" if trial.warmup.enabled else "-"
         logger.info(
-            "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-7s",
+            "%-12s %-10s %-4s %-6s %-6s %-9s %-11s %-9s %-7s",
             trial.operation,
             trial.template or "-",
             trial.body_index,
@@ -88,6 +105,7 @@ def _print_plan_table(suite, plan: list[Trial]) -> None:
             trial.slots,
             trial.requests,
             int(body.get("iterations", 1)),
+            warmup,
             trial.repeat,
         )
 
@@ -257,6 +275,11 @@ def _trial_payload(suite, trial: Trial, run_id: str, trial_id: str) -> dict:
         "timeouts": trial.timeouts.__dict__,
         "readiness": trial.readiness.__dict__,
         "verification": trial.verification.__dict__,
+        "warmup": {
+            "enabled": trial.warmup.enabled,
+            "requests": trial.warmup.requests,
+            "concurrency": trial.warmup.concurrency,
+        },
         "hold_sec": float(body.get("hold_sec", 0.0) or 0.0),
         "iterations": int(body.get("iterations", 1)),
         "recycle": body.get("recycle"),
@@ -362,6 +385,7 @@ def _run_trial_inprocess(suite, trial: Trial, trial_dir: Path, run_id: str, tria
         trial.timeouts,
         trial.readiness,
         trial.verification,
+        trial.warmup,
     )
     write_trial_artifacts(
         trial_dir,

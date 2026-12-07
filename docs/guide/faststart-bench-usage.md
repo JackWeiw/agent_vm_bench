@@ -172,6 +172,10 @@ aenv:
 provider: aenv                             # which backend
 isolation: auto                            # auto | process | inprocess
 cooldown_sec: 5                            # calm-down after each trial's teardown (seconds)
+warmup:                                    # same-op warm-up before each trial's timed window
+  enabled: true                            # code default OFF; the shipped suite turns it ON
+  requests: 1                              # warm-up requests (int, or auto = the trial's requests)
+  concurrency: 1                           # warm-up concurrency (int, or auto = the trial's concurrency)
 max_live: null                             # fail fast when the estimated live peak exceeds this
 base_config: null                          # optional external YAML with provider blocks; inline blocks win
 templates: null                            # optional template axis, e.g. ["t1", "t2"]:
@@ -204,6 +208,8 @@ verification:                              # default_mode: none|sample|all, samp
 
 Validation is operation-table-driven and fails fast: `hold_sec` only on pause/resume; image keys only on multi_image; `recycle` only on the recyclable rows; pause/resume force `iterations=1` and `requests<=slots` (one source serves one call); `verify` only on operations that have a verify check.
 
+`warmup` is a same-operation pre-phase: before a trial's timed window, the driver runs the trial's own operation (create → create, snapshot → snapshot, pause → pause, ...) once or `requests` times in the same child process and on the same client, using throwaway sources (create/clone/restore products are recycled immediately; source-based operations get a dedicated warm-up source). It warms connections and the backend path and never enters any measured statistic: warm-up calls are flagged in `ops.jsonl`, their sandboxes carry `origin=warmup` / `warmup_source` in `sandboxes.csv`, and `stats.csv` / `report.txt` show the `warmup_*` fields marked as excluded. A failed warm-up invalidates the trial and no measured request starts (the reference lifecycle harness behaves the same). Cost: one extra same-op call per trial; `auto/auto` roughly doubles the trial. For comparisons against control-plane-only harnesses, run with warm-up on, `readiness.enabled: false`, and `requests == concurrency`; `--warmup N` / `--no-warmup` override the suite.
+
 ### Multiple specs with the template axis
 
 A top-level `templates:` list multiplies every non-multi_image operation by the template axis (Cartesian product); each trial pins one template and `plan.json` / `summary.csv` / `stats.csv` / `sandboxes.csv` carry a `template` column:
@@ -228,6 +234,7 @@ Operation bodies accept: `concurrency`, `requests`, `iterations` (repeats per re
 faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
                 [--concurrency 1,10] [--repeats N] [--isolation auto|process|inprocess]
                 [--output-root DIR] [--estimate] [--dry-run] [--max-live N] [--strict]
+                [--warmup N] [--no-warmup]
                 [--verify-stateful] [--dangerous-cleanup-all] [--no-vm-monitor]
                 [--log-level {debug,info,warning}]
 ```
@@ -244,6 +251,8 @@ faststart-bench --suite SUITE [--provider NAME] [--operations a,b]
 | `--dry-run` | validate + expand the plan, PRINT the plan table, write plan.json + report.txt, then exit — no backend calls |
 | `--max-live N` | refuse to run when the estimated live peak exceeds N |
 | `--cooldown-sec S` | calm-down after each trial's teardown, before the next trial (overrides the suite's `cooldown_sec`) |
+| `--warmup N` | override `warmup.requests` for this run (0 disables; keeps the suite's warm-up concurrency) |
+| `--no-warmup` | disable the suite's per-trial warm-up for this run |
 | `--strict` | unsupported OPERATIONS fail the run; the default skips them with a WARNING. Boot fields (template/image/resources) the provider cannot honor are always fatal — a benchmark must not silently measure a different shape |
 | `--verify-stateful` | bump verify to `sample` for every operation with a verify check (explicit suite values win) |
 | `--dangerous-cleanup-all` | run the backend's global cleanup after the suite (may touch other sandboxes; off by default) |
