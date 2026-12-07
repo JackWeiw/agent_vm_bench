@@ -53,7 +53,11 @@ def test_max_live_guard_fails_fast(tmp_path):
 
 def test_strict_rejects_unsupported_operation(tmp_path):
     # e2b (mocked SDK) does not satisfy CheckpointCapable -> snapshot unsupported.
-    suite = _suite(tmp_path, operations="  snapshot: {concurrency: [1]}")
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "provider: e2b\n" "e2b: {template: t1}\n" "operations:\n  snapshot: {concurrency: [1]}\n",
+        encoding="utf-8",
+    )
     rc = main(["--suite", str(suite), "--provider", "e2b", "--dry-run", "--strict"])
     assert rc == 2
 
@@ -229,12 +233,29 @@ def test_shipped_suites_dry_run_clean(tmp_path):
 
     for suite, provider in (
         ("config/faststart/smoke.yaml", "fake"),
+        ("config/faststart/suite.yaml", "fake"),
         ("config/faststart/suite.yaml", "aenv"),
     ):
-        out = tmp_path / suite.replace("/", "_")
+        out = tmp_path / (suite.replace("/", "_") + "_" + provider)
         rc = main(["--suite", suite, "--provider", provider, "--dry-run", "--output-root", str(out)])
         assert rc == 0, f"{suite} x {provider} dry-run failed"
         assert (out / "plan.json").exists()
+
+
+def test_provider_override_rederives_boot_from_that_block(tmp_path):
+    """The shipped suite defaults to fake; --provider X must derive the boot
+    spec from X's block (docker here: image), not keep fake's template."""
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "provider: fake\n"
+        "fake: {template: fake-tpl}\n"
+        "docker: {image: 'busybox:latest'}\n"
+        "operations:\n  create: {concurrency: [1], requests: [1]}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    rc = main(["--suite", str(suite), "--provider", "docker", "--dry-run", "--output-root", str(out)])
+    assert rc == 0
 
 
 def test_boot_spec_derives_from_provider_block(tmp_path, monkeypatch):

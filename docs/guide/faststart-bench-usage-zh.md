@@ -33,16 +33,17 @@ faststart-bench --suite config/faststart/smoke.yaml --provider fake \
 # ② 跑 fake 冒烟：8 个操作全跑，秒级（Tier 0）
 faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# ③ 真实后端：先改 suite.yaml 的 provider 块（模板/地址），再跑
-#    （内置指向本机 AENV；8 个操作全跑，约 1 分钟）
-faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
+# ③ 真实后端：suite 默认 provider 是 fake（开箱即跑）。把 provider 改成 aenv
+#    （或 --provider aenv，boot 会从该块重新派生）；其 aenv 块带一份真实部署示例，
+#    换成你的 template/host。8 个操作全跑，约 1 分钟
+faststart-bench --suite config/faststart/suite.yaml --provider aenv --output-root results/fs-aenv
 ```
 
 跑完 `results/fs-aenv/` 里就是实测数据（2026-12-01 真机样例；下面只是核心列节选，完整列字典见第 6 节）：
 
 ```
 sandboxes.csv（10 个真实沙箱，节选 3 行）
-sandbox_id          operation  create_s  usable_sec  alive_sec  kill_status
+sandbox_id          operation  create_s  usable_s  alive_s  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
@@ -149,7 +150,7 @@ operations:
 
 `grid` 决定同时给 `concurrency` 和 `requests` 列表时怎么配对（默认 `product`）：`product` 是全叉积——`concurrency: [1, 10]` × `requests: [5, 50]` 跑 4 个 trial (1,5) (1,50) (10,5) (10,50)；`zip` 是按位配对——跑 2 个 trial (1,5) (10,50)，两个列表应等长。multi_image 的 `grid` 是拿 `concurrency` 与 `replicas`（同样支持列表）配对（requests = 镜像数 × replicas）；multi_image 还有调度形态：`schedule: flat`（一个并发受限队列，示例用的就是它）或 `schedule: waves`（wave 0 冷、后续波热）。
 
-内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（含 aenv/aenv-go/sandboxsched/docker/e2b 全部连接块，本机真实 AENV 已实测；8 个操作全部启用，multi_image 读 `config/faststart/images.txt`）。`results/` 是本地产物目录，不要提交。
+内置套件只有两个，都是**自包含**的（**所有 provider 的连接块都写在 suite 里**，切换后端只改 `provider:` 一行）：`config/faststart/smoke.yaml`（**fake 专用** Tier-0，名字都是假的）、`config/faststart/suite.yaml`（**默认 fake，开箱即跑**；aenv/aenv-go/sandboxsched/docker/e2b 块里是一份真实部署示例，接真实后端把 `provider:` 改成 aenv 即可；8 个操作全部启用，multi_image 读 `config/faststart/images.txt`）。`results/` 是本地产物目录，不要提交。
 
 ---
 
@@ -160,10 +161,10 @@ operations:
 ```yaml
 # ---- 1) 最小可跑：provider 块 + provider + operations ----
 aenv:
-  template: "swerebench-arm64-aftership-clickhouse-sql-parser"   # 模板名字（GET /templates 的 names，见第 7 节）
+  template: "your-template-name"   # 模板名字（GET /templates 的 names，见第 7 节）
   env:
-    E2B_API_URL: "http://localhost:8000"      # 控制面
-    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 数据面（envd 代理）
+    E2B_API_URL: "http://<aenv-host>:8000"      # 控制面
+    E2B_SANDBOX_URL: "http://<envd-host>:8000"  # 数据面（envd 代理）
 
 provider: aenv                             # 用哪个后端
 isolation: auto                            # auto | process | inprocess
@@ -311,18 +312,18 @@ results/<run>/                          ← run 根
 
 驱动在任何 SDK 调用前会执行 provider 的 `prepare_env()`（与 `bench-core` 相同），所以凭证与端点的配置方式和 bench-core 一致。**provider 连接块直接写进你的 suite YAML**（和 `operations:` 平级）。每个沙箱创建时都带元数据 `{"managed_by": "faststart-bench", "run_id": …, "trial_id": …}`，实现 `cleanup_managed` 的后端可用它精确回收本 run 的资源。
 
-### aenv（本机 AENV 服务，已实测）
+### aenv（任意 AENV 部署）
 
 ```yaml
 aenv:
-  template: "swerebench-arm64-aftership-clickhouse-sql-parser"
+  template: "your-template-name"
                                             # 必填：服务端注册的模板名字（GET /templates 的 names；
-                                            #   本机部署即此名）
+                                            #   内置 suite.yaml 里是一份真实部署示例，换成你自己的）
   create_timeout: 86400                     # 可选：服务端沙箱 TTL（秒）
   sandbox_ids_file: "sandboxs_fs_aenv.txt"  # 可选：detect 模式落盘文件
   env:
-    E2B_API_URL: "http://localhost:8000"      # 必填：控制面（创建/暂停/恢复）
-    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # 必填：数据面（exec 探测走这里，必须可达）
+    E2B_API_URL: "http://<aenv-host>:8000"      # 必填：控制面（创建/暂停/恢复）
+    E2B_SANDBOX_URL: "http://<envd-host>:8000"  # 必填：数据面（exec 探测走这里，必须可达）
     E2B_API_KEY: "your_e2b_api_key_here"      # 占位符=未设置 → 回退 ~/.e2b/config.json（teamApiKey）
     E2B_ACCESS_TOKEN: "your_e2b_access_token_here"
     E2B_DOMAIN: "e2b.app"
@@ -413,7 +414,7 @@ cubesandbox:
 - 子进程隔离有每 trial 启动开销；trial 之间串行。
 - 单驱动进程：极高并发可能先打满客户端，暂无分片（P5）。
 - 不自动重试：错误只分类记录，剔除瞬时错误是分析层的事。
-- `--no-vm-monitor` / xlsx 导出 / rollback+clone 能力声明为预留后续。
+- `rollback` 仍无后端声明（**clone** 已由 aenv/aenv-go 通过 fork 声明）；`--no-vm-monitor` / xlsx 导出 / 宿主监控支架为预留后续。
 
 ## 10. 扩展
 

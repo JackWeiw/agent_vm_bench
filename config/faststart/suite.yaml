@@ -1,14 +1,16 @@
 # faststart-bench suite — 控制面启停操作基准
 #
-# 快速跑（本机 AENV 服务，已实测）:
+# 快速跑（默认 fake，开箱即跑，无需后端/凭证）:
 #   PYTHONPATH=src python3 -m bench_core.faststart.cli \
-#     --suite config/faststart/suite.yaml --output-root results/fs-aenv
+#     --suite config/faststart/suite.yaml --output-root results/fs-suite
 #
-# 切后端 = 改下面 provider: 一行。凭证不在本文件：
+# 接真实后端 = 改下面 provider: 一行（如 aenv；或用 --provider aenv 覆盖，
+# boot 模板会从该 provider 块重新派生）。凭证不在本文件：
 #   aenv/e2b  → ~/.e2b/config.json（{"teamApiKey": "e2b_..."}）
 #   sandboxsched → shell 环境变量 OPEN_SANDBOX_API_KEY
 
-provider: aenv            # fake | aenv | aenv-go | sandboxsched | docker | e2b | cubesandbox
+provider: fake           # 默认 fake 开箱即跑（Tier 0，无 SDK/凭证）；真实后端在这里改成
+                          # aenv / aenv-go / sandboxsched / docker / e2b / cubesandbox
 isolation: auto           # auto = fake/docker 进程内，其余每 trial 子进程（卡死可杀）
 cooldown_sec: 5           # 每个 trial 回收后、下一个 trial 开始前的 calm-down 秒数
                           # （回收抖动会影响下一批测量；--cooldown-sec 可覆盖）
@@ -19,6 +21,9 @@ max_live: null            # 可选：估算存活峰值超过它就拒绝运行�
 #                                #   每个 trial 固定一个模板（summary/sandboxes 有 template 列）
 
 # ══════════════════ provider 连接块（只读被选中的那块）══════════════════
+
+fake:                     # 默认后端（Tier 0）：内存模拟，无 SDK、无凭证
+  template: "1vcpu-1gib"
 
 aenv:                     # AENV 服务（E2B 兼容 REST），本机 :8000
   template: "swerebench-arm64-aftership-clickhouse-sql-parser"
@@ -78,32 +83,6 @@ cubesandbox:              # CubeSandbox 服务（create/pause/resume；SDK 0.7.0
     CUBE_API_URL: "http://127.0.0.1:3000"
     CUBE_API_KEY: "your_key_here"
     CUBE_SANDBOX_DOMAIN: "cube.app"
-
-# ══════════════════ 就绪探测（驱动侧，provider 一律不做内部等待）══════════════════
-
-readiness:
-  enabled: true           # false = 不做就绪探测（usable_sec 记 fallback，不阻塞）
-  interval_start_ms: 100  # 首次探测延迟
-  backoff: 1.5            # 退避系数
-  interval_max_ms: 1000   # 间隔上限
-  timeout_sec: 300        # 单请求探测预算，超时记 timeout
-  probe_command: "true"   # exit 0 即"可用"；业务就绪换成更强的命令
-
-# ══════════════════ 超时（秒）══════════════════
-
-timeouts:
-  request_sec: 300        # 单请求看门狗（api_sec + 探测预算）
-  trial_sec: 3600         # 整 trial 截止
-  teardown_sec: 300       # 回收预算
-  interrupt_grace_sec: 30 # SIGTERM 宽限
-  child_startup_sec: 60   # 子进程启动余量
-
-# ══════════════════ 正确性校验（默认关）══════════════════
-
-verification:
-  default_mode: none      # none | sample | all
-  samples: 3              # sample 模式抽查条数
-  strict: true            # 校验失败 → trial 无效
 
 # ══════════════════ 操作（8 个，全部启用）══════════════════
 # 每个操作一段，键一行一个（不要写成 {…} 内联）；每个键的作用见行尾注释。
@@ -170,3 +149,29 @@ operations:
     slots: 1
     hold_sec: 5
     verify: none
+
+# ══════════════════ 就绪探测（驱动侧，provider 一律不做内部等待）══════════════════
+
+readiness:
+  enabled: true           # false = 不做就绪探测（usable_sec 记 fallback，不阻塞）
+  interval_start_ms: 100  # 首次探测延迟
+  backoff: 1.5            # 退避系数
+  interval_max_ms: 1000   # 间隔上限
+  timeout_sec: 300        # 单请求探测预算，超时记 timeout
+  probe_command: "true"   # exit 0 即"可用"；业务就绪换成更强的命令
+
+# ══════════════════ 超时（秒）══════════════════
+
+timeouts:
+  request_sec: 300        # 单请求看门狗（api_sec + 探测预算）
+  trial_sec: 3600         # 整 trial 截止
+  teardown_sec: 300       # 回收预算
+  interrupt_grace_sec: 30 # SIGTERM 宽限
+  child_startup_sec: 60   # 子进程启动余量
+
+# ══════════════════ 正确性校验（默认关）══════════════════
+
+verification:
+  default_mode: none      # none | sample | all
+  samples: 3              # sample 模式抽查条数
+  strict: true            # 校验失败 → trial 无效

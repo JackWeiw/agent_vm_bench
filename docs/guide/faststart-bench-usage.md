@@ -33,16 +33,18 @@ faststart-bench --suite config/faststart/smoke.yaml --provider fake \
 # 2. Run it: all 8 operations, seconds (Tier 0)
 faststart-bench --suite config/faststart/smoke.yaml --provider fake --output-root results/fs-smoke
 
-# 3. Real backend: edit the provider block in suite.yaml first (template/host),
-#    then run (the shipped file points at a local AENV; all 8 operations, ~1 minute)
-faststart-bench --suite config/faststart/suite.yaml --output-root results/fs-aenv
+# 3. Real backend: the shipped suite defaults to the fake provider. Set
+#    provider: aenv in it (or pass --provider aenv; the boot spec re-derives
+#    from that block). Its aenv block carries a local deployment's real
+#    values -- replace template/host with yours. All 8 operations, ~1 minute.
+faststart-bench --suite config/faststart/suite.yaml --provider aenv --output-root results/fs-aenv
 ```
 
 What lands in `results/fs-aenv/` (real numbers from the 2026-12-01 live run; the samples below show only the core columns — the full column dictionary is in §6):
 
 ```
 sandboxes.csv (10 real sandboxes, 3 rows shown)
-sandbox_id          operation  create_s  usable_sec  alive_sec  kill_status
+sandbox_id          operation  create_s  usable_s  alive_s  kill_status
 01a231c2-a691-…     create     0.229       0.241       0.1        ok
 01a231c2-a78f-…     create     0.016       0.027       0.1        ok
 
@@ -151,7 +153,7 @@ operations:
 
 `grid` decides how the `concurrency` and `requests` lists pair when an operation gives both (default `product`): `product` runs the full cross — `concurrency: [1, 10]` × `requests: [5, 50]` = 4 trials (1,5) (1,50) (10,5) (10,50); `zip` pairs them elementwise — 2 trials (1,5) (10,50), both lists should be the same length. multi_image pairs `concurrency` with `replicas` the same way (requests then = images × replicas). multi_image also chooses its dispatch shape: `schedule: flat` (one concurrency-bounded queue, as in the example) or `schedule: waves` (wave 0 cold, later waves warm).
 
-Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (carries aenv/aenv-go/sandboxsched/docker/e2b blocks; the local real AENV is live-verified; all 8 operations are enabled, multi_image reads `config/faststart/images.txt`). `results/` is local scratch — never commit it.
+Shipped suites (both **self-contained** — ALL provider connection blocks live inside the suite, switching backends is a one-line `provider:` change): `config/faststart/smoke.yaml` (**fake-only** Tier 0, all names fake) and `config/faststart/suite.yaml` (**defaults to fake so it runs out of the box**; its aenv/aenv-go/sandboxsched/docker/e2b blocks carry this deployment's real values — set `provider: aenv` for a real run, all 8 operations enabled, multi_image reads `config/faststart/images.txt`). `results/` is local scratch — never commit it.
 
 ---
 
@@ -162,10 +164,10 @@ Read top-to-bottom: a minimal runnable suite first, advanced knobs after the ope
 ```yaml
 # ---- 1) minimal runnable suite: provider block + provider + operations ----
 aenv:
-  template: "swerebench-arm64-aftership-clickhouse-sql-parser"   # template NAME (GET /templates -> names, see §7)
+  template: "your-template-name"   # template NAME registered on your server (GET /templates -> names, see §7)
   env:
-    E2B_API_URL: "http://localhost:8000"      # control plane
-    E2B_SANDBOX_URL: "http://127.0.0.1:8000"  # data plane (envd proxy)
+    E2B_API_URL: "http://<aenv-host>:8000"      # control plane
+    E2B_SANDBOX_URL: "http://<envd-host>:8000"  # data plane (envd proxy)
 
 provider: aenv                             # which backend
 isolation: auto                            # auto | process | inprocess
@@ -317,7 +319,7 @@ the success rate, never the latency distribution.
 
 The driver runs the provider's `prepare_env()` before any SDK call (same as `bench-core`), so credentials and endpoints flow exactly as they do there:
 
-- **aenv (this host :8000)**: `E2B_API_URL` is the control plane, `E2B_SANDBOX_URL` the data plane (envd proxy) — **both must point at the server**. The `template` field takes the template **name** registered on the server (`GET /templates` -> `names`; this deployment: `swerebench-arm64-aftership-clickhouse-sql-parser`, live-verified). A snapshot id is also accepted where a checkpoint reference is expected (restore), but the suite's `template:` should be the name. Real key: `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo.
+- **aenv (any deployment)**: `E2B_API_URL` is the control plane, `E2B_SANDBOX_URL` the data plane (envd proxy) — **both must point at your server**. The `template` field takes the template **name** registered on the server (`GET /templates` -> `names`; the shipped `suite.yaml` carries one concrete deployment example — replace it with yours). A snapshot id is also accepted where a checkpoint reference is expected (restore), but the suite's `template:` should be the name. Real key: `~/.e2b/config.json` as `{"teamApiKey": "e2b_..."}` (or fill `E2B_API_KEY` in the block); the shipped placeholders are treated as unset and fall back to that file, so no real key ever lands in the repo.
 - **SDK versions are pinned** (`pyproject.toml`): `e2b==2.46.0` (2.47+ changed the create shape and gets 405s from AENV), `opensandbox==1.2.0`. The interpreter running `faststart-bench` needs the selected provider's SDK — if it is missing, the provider silently falls back to its import mock and faststart **fails fast** with `mock sandbox id ... install 'e2b==2.46.0'` instead of measuring garbage.
 - **sandboxsched**: `domain: "<host>:<port>"` must point at a reachable OpenSandbox server (default `localhost:8080` — none runs locally); `sandbox_group` is REQUIRED; auth via `OPEN_SANDBOX_API_KEY` in the shell or `api_key:` in the block. Optional: `ready_timeout` (endpoint publication wait, default 300), `use_server_proxy` (route exec through the server when sandbox endpoints are not directly routable), `envd_port` (default 49983).
 - **cubesandbox**: `cubesandbox:` block — `template` (template ID), `timeout` (sandbox idle TTL, seconds), `request_timeout` (bound on control-plane HTTP calls, seconds), `env` (`CUBE_API_URL` / `CUBE_API_KEY` / `CUBE_SANDBOX_DOMAIN`); requires `pip install '.[cubesandbox]'`.
@@ -335,7 +337,7 @@ The driver runs the provider's `prepare_env()` before any SDK call (same as `ben
 - Subprocess isolation adds per-trial startup overhead; trials run serially.
 - One driver process: at very high concurrency the client may saturate first; no sharding yet (P5).
 - No automatic retries: errors are classified and recorded; excluding transient errors belongs to analysis, not the driver.
-- `--no-vm-monitor` / xlsx export / rollback+clone capability declarations are reserved follow-ups.
+- `rollback` is still declared by no backend (**clone** is declared by aenv/aenv-go via fork); `--no-vm-monitor` / xlsx export and the host-monitor bracket are reserved follow-ups.
 
 ## 10. Extending
 

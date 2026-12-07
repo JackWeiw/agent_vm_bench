@@ -20,7 +20,7 @@ from pathlib import Path
 # "coding" -- see bench_core/faststart/workflow.py.
 import bench_core.faststart.workflow  # noqa: F401
 from bench_core.faststart import child, runner
-from bench_core.faststart.config import expand_plan, load_suite, validate_suite
+from bench_core.faststart.config import _boot_spec, expand_plan, load_suite, validate_suite
 from bench_core.faststart.model import OPERATIONS
 from bench_core.faststart.preflight import (
     _build_provider,
@@ -115,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     suite = load_suite(args.suite)
     if args.provider:
         suite.provider = args.provider
+        # Re-derive the boot spec from the overridden provider's block: the
+        # shipped suite defaults to fake, and switching to a real backend must
+        # pick THAT backend's template/image, not the fake block's.
+        suite.boot = _boot_spec(suite.raw, suite.provider)
     if args.isolation:
         suite.isolation = args.isolation
     if args.max_live is not None:
