@@ -33,11 +33,13 @@ from bench_core.config import KernelConfig
 from env_provider import (
     CommandResult,
     CreationMetrics,
+    CreateProfile,
     EnvironmentProvider,
     ProviderConfigError,
     SandboxInstance,
     SandboxStatus,
 )
+from env_provider._base import BackendSandboxStatus
 
 from .config import Config
 from .manager import SandboxManager
@@ -85,6 +87,15 @@ class DockerProvider(EnvironmentProvider):
     """
 
     name = "docker"
+
+    # --- faststart capability semantics: the template slot IS the image ref ---
+    supported_profile_fields = frozenset({"image"})
+    resources_supported = False
+    snapshot_kind = "unknown"
+    restore_kind = "unknown"
+    clone_kind = "unknown"
+    pause_kind = "unknown"
+    concurrent_restore_same_snapshot = False
 
     def __init__(self, kernel_config: KernelConfig, config: Config, stop_event: threading.Event) -> None:
         self._kernel_config = kernel_config
@@ -172,6 +183,61 @@ class DockerProvider(EnvironmentProvider):
             return
         self.manager.clear_browser_cache(state)
         self.manager.start_browser_backend(state)
+
+    # ------------------------------------------------------------------ ephemeral (EphemeralCapable)
+    def create_one(
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Create a single container on demand (faststart create / multi_image).
+
+        Mirrors the single-sandbox path of ``_create_batch_concurrent``: build a
+        state, run ``_create_single`` with the resolved image, run the base
+        readiness probe unless ``probe_ready=False`` (faststart probes itself),
+        and map the result via ``_apply_ready``. ``profile.image`` wins over the
+        legacy ``template`` kwarg (docker's template slot is an image ref);
+        ``metadata`` is forwarded as container labels for operator visibility.
+        """
+        mgr = self._require_manager()
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        resolved = (profile.image or profile.template) if profile is not None else template
+        result = mgr._create_single(state, metadata=metadata, template=resolved)
+        label = f"{mgr._noun}{index}"
+        if result["success"]:
+            mgr._slot_templates[index] = result.get("template")
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+        else:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = result["error"]
+            state.is_alive = False
+            raise RuntimeError(f"create_one({index}) failed: {result['error']}")
+        return self._to_instance(state)
+
+    def kill_one(self, inst: SandboxInstance) -> None:
+        """Remove a single container (faststart dispose).
+
+        Same torn_down bookkeeping as the e2b/aenv adapters: a successful kill
+        marks the state so cleanup_all skips it; a failed one stays False so
+        cleanup retries. The passed instance always flips dead.
+        """
+        state = self._require_manager().container_states.get(inst.index)
+        if state is None:
+            return  # never created (finally-path safety)
+        try:
+            if self.manager._handle_of(state) is not None:
+                self.manager._kill_one(state)
+                state.torn_down = True
+        finally:
+            inst.is_alive = False
+            state.is_alive = False
 
     # ------------------------------------------------------------------ command exec
     def exec(
