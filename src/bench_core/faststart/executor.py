@@ -267,13 +267,14 @@ def _classify_error(exc: Exception) -> Status:
 
 
 def _error_result(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, t0: float, exc: Exception) -> OpResult:
+    finished_at = time.perf_counter()
     return OpResult(
         operation=op.name,
         template=verbs.boot.template,
         concurrency=wl.concurrency,
         request=req.index,
         slot=req.slot,
-        api_sec=time.perf_counter() - t0,
+        api_sec=finished_at - t0,
         usable_sec=None,
         usable_source=None,
         probe_count=0,
@@ -285,6 +286,7 @@ def _error_result(op: Op, req: OpRequest, wl: Workload, verbs: ProviderVerbs, t0
         replica=req.replica,
         wave=req.wave,
         batch_in_wave=req.batch_in_wave,
+        finished_at=finished_at,
     )
 
 
@@ -338,6 +340,7 @@ def _apply(
     except Exception as exc:  # noqa: BLE001 -- one failure must not abort the trial
         logger.warning("[%s] request %d failed: %s: %s", op.name, req.index, type(exc).__name__, str(exc)[:120])
         return _error_result(op, req, wl, verbs, t0, exc)
+    result.finished_at = time.perf_counter()
     result.image = req.image
     if req.image:
         # multi_image boots from the request's image, not the suite template.
@@ -358,9 +361,13 @@ def pump(
     concurrency: int,
     trial_deadline: float,
     fn,
+    executor: ThreadPoolExecutor | None = None,
 ) -> tuple[list[OpResult], bool]:
     """Run the request list under a bounded pool; the trial deadline never raises.
 
+    ``executor`` lets a trial share one (already primed) pool between its
+    warm-up and every measured wave, so worker-thread creation never runs
+    inside the timed window; without it pump owns a pool for this call.
     Requests still pending when the deadline passes are synthesized as TIMEOUT
     results (their futures cancelled), so the caller always receives exactly
     one result per request and teardown can proceed. Returns
@@ -370,7 +377,8 @@ def pump(
         return [], False
     results: list[OpResult] = []
     timed_out = False
-    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+    pool = executor if executor is not None else ThreadPoolExecutor(max_workers=max(1, concurrency))
+    try:
         futures: dict[Future, OpRequest] = {pool.submit(fn, req): req for req in requests}
         pending = dict(futures)
         try:
@@ -408,8 +416,12 @@ def pump(
             logger.warning(
                 "trial deadline hit with %d request(s) unfinished; they are recorded as timeout", len(pending)
             )
-        # The pool context joins in-flight workers before we synthesize, so a
-        # straggler that actually finished still lands instead of double-reporting.
+            # Join in-flight workers before we synthesize (the old `with` pool
+            # context did this), so a straggler that actually finished still
+            # lands instead of double-reporting. The deadline is gone, so this
+            # trial dispatches no further waves: shut the shared pool down too.
+            pool.shutdown(wait=True)
+            pool = None
         for future, req in pending.items():
             if future.done() and not future.cancelled():
                 try:
@@ -437,7 +449,40 @@ def pump(
                     batch_in_wave=req.batch_in_wave,
                 )
             )
+    finally:
+        if pool is not None and executor is None:
+            pool.shutdown(wait=True)
     return results, timed_out
+
+
+def _prime_executor(executor: ThreadPoolExecutor, threads: int) -> None:
+    """Grow a shared pool to ``threads`` workers before the timed window opens.
+
+    ThreadPoolExecutor spawns a thread per submit only while it has no idle
+    worker, so a barrier-sized batch forces the pool to its declared width up
+    front; the measured window then pays queue wake-ups, not thread creation,
+    for the concurrency it asks for.
+    """
+    if threads <= 0:
+        return
+    gate = threading.Barrier(threads)
+    futures = [executor.submit(gate.wait) for _ in range(threads)]
+    for future in futures:
+        future.result()
+
+
+def _measured_window_end(results: list[OpResult], timed_out: bool, wall_end: float) -> float:
+    """The window ends at the last operation call's return (a deadline keeps the wall).
+
+    The pool join and result collection that follow the last call are client
+    bookkeeping, not operation latency; a synthesized (never started) result
+    carries no finish stamp and falls back to the real wall.
+    """
+    if not timed_out:
+        finishes = [r.finished_at for r in results if r.finished_at > 0.0]
+        if finishes:
+            return max(finishes)
+    return wall_end
 
 
 # --------------------------------------------------------------------- verification
@@ -601,15 +646,22 @@ def _warmup_requests(op: Op, wl: Workload, wlw: Workload) -> list[OpRequest]:
 
 
 def run_warmup(
-    op: Op, warmup: Warmup, wl: Workload, verbs: ProviderVerbs, timeouts: Timeouts, token: str
+    op: Op,
+    warmup: Warmup,
+    wl: Workload,
+    verbs: ProviderVerbs,
+    timeouts: Timeouts,
+    token: str,
+    executor: ThreadPoolExecutor | None = None,
 ) -> WarmupOutcome:
     """One untimed same-operation warm-up, excluded from every measured statistic.
 
     Like the reference lifecycle benchmark, the warm-up must fully succeed
-    before a measured request starts; it warms the client connections and the
-    backend path in the SAME process the timed window will use. Warm-up
-    products are recycled as they complete; its dedicated sources/checkpoints
-    are torn down here so the measured trial starts from a clean namespace.
+    before a measured request starts; it warms the client connections, the
+    worker threads (the shared ``executor``) and the backend path in the SAME
+    process the timed window will use. Warm-up products are recycled as they
+    complete; its dedicated sources/checkpoints are torn down here so the
+    measured trial starts from a clean namespace.
     """
     started = time.perf_counter()
     wlw = _warmup_workload(op, wl, warmup)
@@ -637,6 +689,7 @@ def run_warmup(
                 wlw.concurrency,
                 deadline,
                 lambda req: _apply(op, req, wlw, verbs, pool, timeouts, origin="warmup"),
+                executor=executor,
             )
             failed = [r for r in results if r.status is not Status.OK]
             if timed_out or failed or len(results) != len(requests):
@@ -680,9 +733,12 @@ def run_trial(
     pool = SourcePool(wl.slots)
     result = TrialResult()
     token = f"faststart-{time.time_ns()}"
+    # One pool for the whole trial (warm-up included), so worker threads are
+    # client scaffolding that already exists when the timed window opens.
+    executor = ThreadPoolExecutor(max_workers=max(1, wl.concurrency))
     try:
         if warmup is not None and warmup.enabled and int(warmup.requests) > 0:
-            outcome = run_warmup(op, warmup, wl, verbs, timeouts, token)
+            outcome = run_warmup(op, warmup, wl, verbs, timeouts, token, executor=executor)
             result.warmup_enabled = True
             result.warmup_requests = int(warmup.requests)
             result.warmup_concurrency = int(warmup.concurrency)
@@ -704,13 +760,19 @@ def run_trial(
         finally:
             result.setup_sec = time.perf_counter() - setup_started
         requests_per_wave = _build_waves(op, wl)
+        total_requests = sum(len(wave) for wave in requests_per_wave)
+        _prime_executor(executor, min(max(1, wl.concurrency), total_requests))
         deadline = time.monotonic() + timeouts.trial_sec
         phase_started = time.perf_counter()
         results: list[OpResult] = []
         timed_out = False
         for wave in requests_per_wave:
             wave_results, wave_timed_out = pump(
-                wave, wl.concurrency, deadline, lambda req: _apply(op, req, wl, verbs, pool, timeouts)
+                wave,
+                wl.concurrency,
+                deadline,
+                lambda req: _apply(op, req, wl, verbs, pool, timeouts),
+                executor=executor,
             )
             results.extend(wave_results)
             timed_out = wave_timed_out
@@ -718,9 +780,12 @@ def run_trial(
                 # The trial deadline is gone; later waves must not dispatch.
                 break
         result.results = results
-        result.phase_wall_sec = time.perf_counter() - phase_started
+        result.phase_wall_sec = _measured_window_end(results, timed_out, time.perf_counter()) - phase_started
         result.timed_out = timed_out
     finally:
+        # The trial dispatches no more requests past this point; join any
+        # in-flight worker (a timeout path may already have shut it down).
+        executor.shutdown(wait=True)
         if op.hold is Hold.TEARDOWN and wl.hold_sec > 0:
             # pause's Hold.TEARDOWN dwell: the fleet sits paused after the timed window.
             time.sleep(wl.hold_sec)

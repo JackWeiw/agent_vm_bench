@@ -466,6 +466,10 @@ class OpResult:
     verify_sec: float = 0.0
     dispose_sec: float = 0.0
     dispose_status: str = "skipped"
+    # perf_counter stamp of the operation call's return (0.0 = never started or
+    # synthesized): the trial window ends at the last one, so pool join and
+    # result collection never pad the measured time.
+    finished_at: float = 0.0
     template: str | None = None
     image: str | None = None
     replica: int | None = None

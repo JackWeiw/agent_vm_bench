@@ -3,19 +3,24 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from bench_core.faststart.executor import (
     MARKER_PATH,
     SourcePool,
+    _measured_window_end,
+    _prime_executor,
     check_marker,
+    pump,
     run_trial,
     verify_trial,
     write_marker,
 )
 from bench_core.faststart.model import (
     OPERATIONS,
+    OpRequest,
     OpResult,
     Readiness,
     Status,
@@ -426,3 +431,90 @@ def test_error_classification_matches_timeout_signatures_first():
     assert _classify_error(TimeoutError()) is Status.TIMEOUT
     assert _classify_error(ConnectionError("connection refused")) is Status.TRANSPORT
     assert _classify_error(RuntimeError("quota exceeded")) is Status.QUOTA
+
+
+# ----------------------------------------------------------------- timed window
+def _ok_result(req, **kwargs):
+    return OpResult(
+        operation="create",
+        concurrency=2,
+        request=req.index,
+        slot=req.slot,
+        api_sec=0.0,
+        usable_sec=None,
+        usable_source=None,
+        probe_count=0,
+        probe_sec=0.0,
+        status=Status.OK,
+        error_type=None,
+        error=None,
+        **kwargs,
+    )
+
+
+def test_measured_window_ends_at_last_call_return():
+    results = [_ok_result(OpRequest(index=i), finished_at=t) for i, t in enumerate((10.0, 12.5, 11.0))]
+    # The pool join and collection after the last call return are not latency.
+    assert _measured_window_end(results, timed_out=False, wall_end=13.5) == 12.5
+
+
+def test_measured_window_keeps_wall_on_timeout_or_without_stamps():
+    results = [_ok_result(OpRequest(index=0), finished_at=10.0)]
+    assert _measured_window_end(results, timed_out=True, wall_end=13.5) == 13.5
+    bare = [_ok_result(OpRequest(index=0))]
+    assert bare[0].finished_at == 0.0  # never-started/synthesized default
+    assert _measured_window_end(bare, timed_out=False, wall_end=13.5) == 13.5
+
+
+def test_prime_executor_reaches_declared_width():
+    executor = ThreadPoolExecutor(max_workers=3)
+    try:
+        _prime_executor(executor, 3)
+        assert len(executor._threads) == 3
+        reqs = [OpRequest(index=i) for i in range(6)]
+        results, timed_out = pump(reqs, 3, time.monotonic() + 10, _ok_result, executor=executor)
+        assert timed_out is False
+        assert len(results) == 6
+        assert len(executor._threads) == 3  # primed workers serviced the batch
+        # A caller-owned executor survives the pump, so the next wave reuses it.
+        assert executor.submit(lambda: 7).result() == 7
+    finally:
+        executor.shutdown()
+
+
+def test_pump_owns_its_pool_by_default():
+    reqs = [OpRequest(index=i) for i in range(3)]
+    results, timed_out = pump(reqs, 2, time.monotonic() + 10, _ok_result)
+    assert timed_out is False
+    assert sorted(r.request for r in results) == [0, 1, 2]
+
+
+def test_pump_deadline_synthesizes_unstarted_request():
+    executor = ThreadPoolExecutor(max_workers=1)
+    reqs = [OpRequest(index=0), OpRequest(index=1)]
+
+    def slow(req):
+        time.sleep(0.15)
+        return _ok_result(req)
+
+    try:
+        results, timed_out = pump(reqs, 1, time.monotonic() + 0.02, slow, executor=executor)
+    finally:
+        executor.shutdown()
+    assert timed_out is True
+    # The in-flight call still lands (the pool joins before synthesizing);
+    # the queued, cancelled one is synthesized with no finish stamp.
+    statuses = sorted(r.status.value for r in results)
+    assert statuses == ["ok", "timeout"]
+    synthesized = [r for r in results if r.status is Status.TIMEOUT]
+    assert synthesized and synthesized[0].finished_at == 0.0
+
+
+def test_trial_records_finish_stamps():
+    p = FakeProvider()
+    verbs = _verbs(p)
+    wl = Workload(concurrency=2, slots=0, requests=5)
+    result = run_trial(OPERATIONS["create"], wl, verbs, Timeouts(trial_sec=10), Readiness(), Verification())
+    assert result.valid is True
+    assert all(r.finished_at > 0.0 for r in result.results)
+    assert result.phase_wall_sec >= 0.0
