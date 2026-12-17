@@ -39,6 +39,14 @@
 #     --alias openeuler-coding-go-v1 --image e2b-orchestration/openeuler-coding-go-bench:custom
 FROM openeuler-24.03-lts-sp3:latest
 
+# envd runs every command as `bash -l -c`, and openEuler's login chain sources
+# every /etc/profile.d/*.sh (system-info.sh alone spawns ~20 processes). They only
+# add interactive niceties, so skip them for non-interactive shells.
+RUN for f in /etc/profile.d/*.sh /etc/profile.d/sh.local; do \
+        [ -f "$f" ] || continue; \
+        printf '%s\n' 'case $- in *i*) ;; *) return 0 ;; esac' | cat - "$f" > "$f.tmp" && mv "$f.tmp" "$f"; \
+    done
+
 # Configure proxy (empty by default, set via --build-arg if needed)
 ARG HTTP_PROXY=
 ARG HTTPS_PROXY=
