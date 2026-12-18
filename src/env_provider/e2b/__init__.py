@@ -22,10 +22,12 @@ from bench_core.config import KernelConfig
 from env_provider import (
     CommandResult,
     CreationMetrics,
+    CreateProfile,
     EnvironmentProvider,
     SandboxInstance,
     SandboxStatus,
 )
+from env_provider._base import BackendSandboxStatus
 
 from .config import Config, numa_node_for_index
 from .manager import SandboxManager
@@ -67,11 +69,25 @@ class E2BProvider(EnvironmentProvider):
     name = "e2b"
     vmm_type = "firecracker"  # E2B sandboxes are Firecracker microVMs
 
+    # --- faststart capability semantics: template-only boot, no checkpoints/clone ---
+    supported_profile_fields = frozenset({"template"})
+    resources_supported = False
+    snapshot_kind = "unknown"
+    restore_kind = "unknown"
+    clone_kind = "unknown"
+    pause_kind = "unknown"
+    concurrent_restore_same_snapshot = False
+
     def __init__(self, kernel_config: KernelConfig, config: Config, stop_event: threading.Event) -> None:
         self._kernel_config = kernel_config
         self._config = config
         self._stop_event = stop_event
         self._manager: SandboxManager | None = None
+        # Lazy-init guard: concurrent creates must share ONE manager. Without
+        # it a second thread builds a rival manager, overwrites _manager, and
+        # the first thread's sandbox states become unreachable (probes then
+        # fail with "No E2B handle for sandbox index N").
+        self._manager_lock = threading.Lock()
 
     @property
     def manager(self) -> SandboxManager:
@@ -82,7 +98,9 @@ class E2BProvider(EnvironmentProvider):
         ``_manager`` directly.
         """
         if self._manager is None:
-            self._manager = SandboxManager(self._kernel_config, self._config, self._stop_event)
+            with self._manager_lock:
+                if self._manager is None:
+                    self._manager = SandboxManager(self._kernel_config, self._config, self._stop_event)
         return self._manager
 
     # ------------------------------------------------------------------ lifecycle
@@ -202,6 +220,64 @@ class E2BProvider(EnvironmentProvider):
                 else:
                     handle.write(f"{sid}\n")
         logger.info(f"Saved {len(entries)} sandbox IDs to: {path}")
+
+    # ------------------------------------------------------------------ ephemeral (EphemeralCapable)
+    def create_one(
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Create a single sandbox on demand (exec_ephemeral mode / faststart create).
+
+        Mirrors the single-sandbox path of ``_create_batch_concurrent``: build a
+        state, run ``_create_single`` (forwarding ``metadata`` + the resolved
+        template), run the base readiness probe unless ``probe_ready=False``
+        (faststart probes itself so ``usable_sec`` is not quantized by the
+        backend's poll interval), and map the result via ``_apply_ready`` --
+        so timing stays consistent with ``create_all``.
+        ``profile.template`` wins over the legacy ``template`` kwarg.
+        """
+        mgr = self.manager
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        resolved = (profile.template or profile.image) if profile is not None else template
+        result = mgr._create_single(state, metadata=metadata, template=resolved)
+        label = f"{mgr._noun}{index}"
+        if result["success"]:
+            mgr._slot_templates[index] = result.get("template")
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+        else:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = result["error"]
+            state.is_alive = False
+            raise RuntimeError(f"create_one({index}) failed: {result['error']}")
+        return self._to_instance(state)
+
+    def kill_one(self, inst: SandboxInstance) -> None:
+        """Tear down a single sandbox (exec_ephemeral mode / faststart dispose).
+
+        On a successful server-side kill the state is marked ``torn_down`` so
+        the final ``cleanup_all`` skips it (re-killing an already-dead sandbox
+        only yields misleading "not found" warnings). A failed kill leaves the
+        flag False so cleanup retries it -- no leak. The handle is kept either
+        way for ``check_alive`` / post-mortem diagnostics.
+        """
+        state = self.manager.sandbox_states.get(inst.index)
+        if state is None:
+            return  # never created (runner finally-path safety)
+        try:
+            if self.manager._handle_of(state) is not None:
+                self.manager._kill_one(state)
+                state.torn_down = True
+        finally:
+            inst.is_alive = False
+            state.is_alive = False
 
     # ------------------------------------------------------------------ translation
     def _translate(self, states: Mapping[int, SandboxState]) -> dict[int, SandboxInstance]:

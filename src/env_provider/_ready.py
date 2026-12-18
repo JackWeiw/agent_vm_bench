@@ -86,7 +86,11 @@ class ReadyChecker:
 
     def check(self, handle: Any, workflow_type: str, label: str) -> dict:
         """Dispatch to the workflow's probe. ``label`` prefixes log lines."""
-        if workflow_type == "coding":
+        if workflow_type in ("coding", "faststart"):
+            # faststart: same command-responsiveness probe. Its driver passes
+            # probe_ready=False on create paths and probes itself, so this
+            # dispatch only fires if a future call site forgets probe_ready
+            # -- a plain command probe is the safe fallback either way.
             return self._check_command(handle, label)
         if workflow_type == "document":
             return self._check_document(handle, label)

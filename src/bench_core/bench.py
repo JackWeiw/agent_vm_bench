@@ -929,7 +929,7 @@ def _capability_hint(protocol_cls: type) -> str:
     return ", ".join(capable) or "none"
 
 
-def _build_provider(name: str, config: KernelConfig, raw_config: dict[str, Any]) -> EnvironmentProvider:
+def build_provider(name: str, config: KernelConfig, raw_config: dict[str, Any]) -> EnvironmentProvider:
     """Construct a provider by name.
 
     All providers live as submodules of ``env_provider`` (``e2b``, ``docker``,
@@ -940,6 +940,10 @@ def _build_provider(name: str, config: KernelConfig, raw_config: dict[str, Any])
 
     The name set is shared with ``_PROVIDERS`` (argparse choices + capability
     hint); keep the two in sync -- see CLAUDE.md "Adding a new provider".
+
+    Public (no leading underscore) so sibling drivers that must construct a
+    provider without the bench spine -- faststart-bench's per-trial child
+    processes -- reuse the exact construction path instead of a copy.
     """
     if name == "fake":
         from env_provider.fake import FakeProvider
@@ -958,6 +962,11 @@ def _build_provider(name: str, config: KernelConfig, raw_config: dict[str, Any])
     else:
         raise ValueError(f"Unknown provider: {name}")
     return build_provider(config, raw_config)
+
+
+# Backward-compatible alias: the kernel's own call sites (and tests) still use
+# the private name; new callers should import build_provider.
+_build_provider = build_provider
 
 
 def main() -> None:

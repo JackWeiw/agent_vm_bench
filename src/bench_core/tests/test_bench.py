@@ -15,10 +15,35 @@ from bench_core.bench import run_benchmark
 from bench_core.config import KernelConfig
 from bench_core.task_runner.browser import BrowserConfig
 from bench_core.task_runner.replay import ReplayConfig
-from env_provider import CreationMetrics, SandboxStatus
+from env_provider import CommandResult, CreationMetrics, EnvironmentProvider, SandboxStatus
 from env_provider.fake import FakeProvider
 
 REPLAY_FIXTURES = Path(__file__).parent / "fixtures" / "replay"
+
+
+class _ExecOnlyProvider(EnvironmentProvider):
+    """Exec-only double: the minimal contract surface, no lifecycle verbs.
+
+    FakeProvider implements every faststart verb now, so tests that need a
+    deliberately non-capable provider use this one.
+    """
+
+    name = "exec-only-double"
+
+    def create_all(self, *, templates=None):
+        return {}
+
+    def detect_existing(self):
+        return {}
+
+    def check_alive(self, inst):
+        return False
+
+    def cleanup_all(self):
+        return None
+
+    def exec(self, inst, command, *, timeout=None, cwd=None, env=None):
+        return CommandResult()
 
 
 class _NoReadyProvider(FakeProvider):
@@ -254,7 +279,10 @@ class TestRunBenchmarkReplayLifecycleStartup:
             output_dir=str(tmp_path),
             filename_prefix="lc_fail",
         )
-        provider = FakeProvider(count=1)  # NOT LifecycleCapable
+        # FakeProvider implements every faststart verb (pause/resume included)
+        # since the faststart contract landed, so the non-capable fixture here
+        # is an explicit exec-only double, not the fake.
+        provider = _ExecOnlyProvider()
         with pytest.raises(ValueError, match="LifecycleCapable"):
             run_benchmark(config, provider)
 
@@ -306,14 +334,20 @@ def test_capability_hint_lists_capable_providers():
 
     lifecycle = _capability_hint(LifecycleCapable)
     assert "aenv" in lifecycle
-    for exec_only in ("fake", "e2b", "docker"):
+    # The faststart fake implements pause/resume, so it qualifies; e2b/docker
+    # stay exec-only for pause/resume (they gained create_one/kill_one for
+    # faststart, not pause/resume).
+    assert "fake" in lifecycle
+    for exec_only in ("e2b", "docker"):
         assert exec_only not in lifecycle
 
     ephemeral = _capability_hint(EphemeralCapable)
     assert "aenv" in ephemeral
     assert "fake" in ephemeral  # FakeProvider implements create_one/kill_one
-    assert "e2b" not in ephemeral
-    assert "docker" not in ephemeral
+    # e2b/docker implement create_one/kill_one since the faststart contract
+    # moved the ephemeral verbs up to E2BProvider (and added docker's).
+    assert "e2b" in ephemeral
+    assert "docker" in ephemeral
 
 
 def test_main_exits_nonzero_on_provider_config_error(monkeypatch, tmp_path):

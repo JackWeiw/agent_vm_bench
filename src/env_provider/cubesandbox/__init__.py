@@ -33,6 +33,7 @@ from bench_core.config import KernelConfig
 from env_provider import (
     CommandResult,
     CreationMetrics,
+    CreateProfile,
     EnvironmentProvider,
     SandboxInstance,
     SandboxStatus,
@@ -102,6 +103,20 @@ class CubesandboxProvider(EnvironmentProvider):
     # process via CubeSandboxMonitor; auto-enables host-level monitoring for
     # ``--provider cubesandbox`` (MonitorController reads this hint).
     vmm_type = "cubesandbox"
+
+    # --- faststart capability semantics ---
+    # template is the create image ref. The cube SDK's snapshot/rollback API
+    # surface is NOT claimed here: it was never verifiable against an
+    # installed SDK (the extra is optional and the call names unconfirmed), so
+    # CheckpointCapable / RollbackCapable stay undeclared and the capability
+    # matrix marks snapshot/restore/rollback unsupported until validated.
+    supported_profile_fields = frozenset({"template"})
+    resources_supported = False
+    snapshot_kind = "unknown"
+    restore_kind = "unknown"
+    clone_kind = "unknown"
+    pause_kind = "vm_suspend"  # native pause(wait=True) memory snapshot
+    concurrent_restore_same_snapshot = False
 
     def __init__(self, kernel_config: KernelConfig, config: Config, stop_event: threading.Event) -> None:
         self._kernel_config = kernel_config
@@ -275,35 +290,36 @@ class CubesandboxProvider(EnvironmentProvider):
 
     # ------------------------------------------------------------------ ephemeral (exec_ephemeral mode)
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
-        """Create a single sandbox on demand (exec_ephemeral mode, EphemeralCapable).
+        """Create a single sandbox on demand (exec_ephemeral mode / faststart create).
 
         Mirrors the single-sandbox path of ``create_all``: build a state, run
-        ``_create_single`` (forwarding ``metadata`` + ``template``), stamp
-        ``_slot_templates`` so ``_to_instance`` stamps the resolved template
-        onto ``SandboxInstance.template``, run the base readiness probe, and
-        map the result via ``_apply_ready`` -- so timing is consistent with
-        ``create_all``. The returned instance's ``creation_metrics`` reflects
-        this trajectory; the runner records per-trajectory create/kill timings
-        in the lifecycle series (``trajectory_create`` / ``trajectory_kill``
-        events).
+        ``_create_single`` (forwarding ``metadata`` + the resolved template),
+        stamp ``_slot_templates``, run the base readiness probe unless
+        ``probe_ready=False`` (faststart probes itself), and map the result
+        via ``_apply_ready`` -- so timing stays consistent with ``create_all``.
+        ``profile.template`` wins over the legacy ``template`` kwarg.
         """
         from env_provider._base import BackendSandboxStatus
 
         mgr = self.manager
         state = mgr._new_state(index)
         mgr._states[index] = state
-        result = mgr._create_single(state, metadata=metadata, template=template)
+        resolved = (profile.template or profile.image) if profile is not None else template
+        result = mgr._create_single(state, metadata=metadata, template=resolved)
         label = f"{mgr._noun}{index}"
         if result["success"]:
             mgr._slot_templates[index] = result.get("template")
-            ready = mgr._ready_checker().check(
-                mgr._handle_of(state),
-                self._kernel_config.workflow_type,
-                label,
-            )
-            mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
         else:
             state.creation_metrics.status = BackendSandboxStatus.FAILED
             state.creation_metrics.error_msg = result["error"]

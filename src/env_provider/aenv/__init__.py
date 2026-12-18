@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bench_core.config import KernelConfig
-from env_provider import ProviderConfigError, SandboxInstance
+from env_provider import CreateProfile, ProviderConfigError, SandboxInstance
 from env_provider._base import BackendSandboxStatus
 from env_provider.aenv._ccl import (
     CCL_PID_RESOLVE_ATTEMPTS,
@@ -149,6 +149,16 @@ class AenvProvider(E2BProvider):
 
     name = "aenv"
     default_replay_mode = "lifecycle"
+
+    # --- faststart capability semantics (verified live against AENV :8000) ---
+    # template IS the create/restore identifier (snapshot id or template name).
+    supported_profile_fields = frozenset({"template"})
+    resources_supported = False
+    snapshot_kind = "memory"
+    restore_kind = "memory"
+    clone_kind = "fork"
+    pause_kind = "vm_suspend"
+    concurrent_restore_same_snapshot = True
 
     # ---------------------------------------------------------- CCL affinity
     # AENV keeps a warm firecracker pool: each firecracker exists before create()
@@ -428,6 +438,121 @@ class AenvProvider(E2BProvider):
             raise RuntimeError(f"No AENV handle for sandbox index {inst.index}")
         state.sandbox_obj = Sandbox.connect(inst.id)
 
+    # -------------------------------------------------- checkpoint (CheckpointCapable)
+    def snapshot(self, inst: SandboxInstance) -> str:
+        """Create a persistent checkpoint; returns the snapshot_id.
+
+        Unlike ``pause`` (beta_pause, an ephemeral in-place suspend), a
+        snapshot survives the original sandbox being killed and can be
+        restored into a NEW sandbox via ``create_from_snapshot``.
+        """
+        state = self.manager.sandbox_states.get(inst.index)
+        if state is None or state.sandbox_obj is None:
+            raise RuntimeError(f"No AENV handle for sandbox index {inst.index}")
+        info = state.sandbox_obj.create_snapshot()
+        return str(getattr(info, "snapshot_id", getattr(info, "id", "")) or "")
+
+    def create_from_snapshot(
+        self,
+        snapshot_ref: str,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Restore a persistent checkpoint into a NEW sandbox.
+
+        The AENV server accepts the snapshot_id as the create template, so
+        ``Sandbox.create(template=snapshot_id)`` boots a fresh sandbox with
+        the checkpoint's full state. The original snapshot is untouched
+        (restore is non-destructive).
+
+        The checkpoint is the boot source: ``snapshot_ref`` WINS over
+        ``profile.template`` (the profile describes the original boot shape,
+        not the restore source -- using it here would silently boot a fresh
+        base sandbox instead of the checkpoint).
+        """
+        from env_provider._base import BackendSandboxStatus
+
+        resolved = snapshot_ref
+        mgr = self.manager
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        t0 = time.time()
+        try:
+            sbx = Sandbox.create(
+                resolved,
+                metadata=metadata,
+            )
+            state.sandbox_obj = sbx
+            state.creation_metrics.create_ready_time = time.time()
+            state.creation_metrics.create_elapsed = time.time() - t0
+            state.creation_metrics.status = BackendSandboxStatus.CREATED
+        except Exception as e:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = str(e)[:200]
+            state.is_alive = False
+            raise RuntimeError(f"create_from_snapshot({index}) failed: {e}") from None
+
+        mgr._slot_templates[index] = resolved
+        if probe_ready:
+            ready = mgr._ready_checker().check(sbx, self._kernel_config.workflow_type, f"Restore{index}")
+            mgr._apply_ready(state, ready, create_elapsed=state.creation_metrics.create_elapsed)
+        return self._to_instance(state)
+
+    def delete_snapshot(self, snapshot_ref: str) -> None:
+        """Delete a persistent checkpoint (control-plane call; no sandbox handle)."""
+        Sandbox.delete_snapshot(snapshot_ref)
+
+    # ------------------------------------------------------- clone (CloneCapable)
+    def clone(
+        self,
+        inst: SandboxInstance,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
+    ) -> SandboxInstance:
+        """Fork a running sandbox (E2B SDK fork = brief pause, full memory-state
+        copy, resume source). Returns a NEW sandbox with the same memory state.
+
+        The source keeps running (its ID and endpoint stay unchanged).
+        """
+        from env_provider._base import BackendSandboxStatus
+
+        mgr = self.manager
+        src_state = mgr.sandbox_states.get(inst.index)
+        if src_state is None or mgr._handle_of(src_state) is None:
+            raise RuntimeError(f"No AENV handle for source sandbox index {inst.index}")
+        src_handle = mgr._handle_of(src_state)
+
+        state = mgr._new_state(index)
+        mgr._states[index] = state
+        t0 = time.time()
+        try:
+            forks = src_handle.fork(count=1)
+            forked = next((f for f in forks if not isinstance(f, Exception)), None)
+            if forked is None:
+                errs = [f"{type(f).__name__}: {f}" for f in forks if isinstance(f, Exception)]
+                raise RuntimeError(f"fork returned no sandbox: {errs}")
+            state.sandbox_obj = forked
+            state.creation_metrics.create_ready_time = time.time()
+            state.creation_metrics.create_elapsed = time.time() - t0
+            state.creation_metrics.status = BackendSandboxStatus.CREATED
+        except Exception as e:
+            state.creation_metrics.status = BackendSandboxStatus.FAILED
+            state.creation_metrics.error_msg = str(e)[:200]
+            state.is_alive = False
+            raise RuntimeError(f"clone({index}) failed: {e}") from None
+
+        mgr._slot_templates[index] = mgr._slot_templates.get(inst.index)
+        if probe_ready:
+            ready = mgr._ready_checker().check(state.sandbox_obj, self._kernel_config.workflow_type, f"Clone{index}")
+            mgr._apply_ready(state, ready, create_elapsed=state.creation_metrics.create_elapsed)
+        return self._to_instance(state)
+
     def snapshot_sizes(self, inst: SandboxInstance) -> dict | None:
         """Stat the sandbox's persisted-snapshot tree (inode-deduped).
 
@@ -444,19 +569,24 @@ class AenvProvider(E2BProvider):
 
     # ------------------------------------------------------------------ ephemeral (exec_ephemeral mode)
     def create_one(
-        self, index: int, *, template: str | None = None, metadata: dict[str, str] | None = None
+        self,
+        index: int,
+        *,
+        profile: CreateProfile | None = None,
+        template: str | None = None,
+        metadata: dict[str, str] | None = None,
+        probe_ready: bool = True,
     ) -> SandboxInstance:
-        """Create a single sandbox on demand (exec_ephemeral mode, EphemeralCapable).
+        """Create a single sandbox on demand (exec_ephemeral mode / faststart create).
 
         Mirrors the single-sandbox path of ``_create_batch_concurrent``: build a
-        state, run ``_create_single`` (forwarding ``metadata`` + ``template``),
-        populate ``_slot_templates`` so ``_to_instance`` stamps the resolved
-        template onto ``SandboxInstance.template``, run the base readiness
-        probe, and map the result via ``_apply_ready`` -- so timing is
-        consistent with ``create_all``. The returned instance's
-        ``creation_metrics`` reflects this trajectory; the runner records
-        per-trajectory create/kill timings in the lifecycle series
-        (``trajectory_create`` / ``trajectory_kill`` events).
+        state, run ``_create_single`` (forwarding ``metadata`` + the resolved
+        template), populate ``_slot_templates``, run the base readiness probe
+        unless ``probe_ready=False`` (faststart probes itself), and map the
+        result via ``_apply_ready`` -- so timing stays consistent with
+        ``create_all``. ``profile.template`` wins over the legacy ``template``
+        kwarg; the returned instance's ``creation_metrics`` reflects this
+        call and the faststart ledger records its lifetime.
         """
         pin_cpus: set[int] | None = None
         if self._config.pin_cpus:
@@ -465,19 +595,17 @@ class AenvProvider(E2BProvider):
             except ValueError as exc:
                 raise ProviderConfigError(f"create_one({index}) aborted: {exc}") from None
 
+        resolved = (profile.template or profile.image) if profile is not None else template
         mgr = self.manager
         state = mgr._new_state(index)
         mgr._states[index] = state
-        result = mgr._create_single(state, metadata=metadata, template=template)
+        result = mgr._create_single(state, metadata=metadata, template=resolved)
         label = f"{mgr._noun}{index}"
         if result["success"]:
             mgr._slot_templates[index] = result.get("template")
-            ready = mgr._ready_checker().check(
-                mgr._handle_of(state),
-                self._kernel_config.workflow_type,
-                label,
-            )
-            mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
+            if probe_ready:
+                ready = mgr._ready_checker().check(mgr._handle_of(state), self._kernel_config.workflow_type, label)
+                mgr._apply_ready(state, ready, create_elapsed=result["create_elapsed"])
             # Pin first (fail-closed, same semantics as create_all: a failed
             # pin kills the sandbox and fails the create), then the CCL bind.
             # exec_ephemeral reuses create_all's per-create CCL bind: each
@@ -499,22 +627,5 @@ class AenvProvider(E2BProvider):
             raise RuntimeError(f"create_one({index}) failed: {result['error']}")
         return self._to_instance(state)
 
-    def kill_one(self, inst: SandboxInstance) -> None:
-        """Tear down a single sandbox (exec_ephemeral mode, EphemeralCapable).
-
-        On a successful server-side kill the state is marked ``torn_down`` so
-        the final ``cleanup_all`` skips it (re-killing an already-dead sandbox
-        only yields misleading "not found" warnings). A failed kill leaves the
-        flag False so cleanup retries it -- no leak. The handle is kept either
-        way for ``check_alive`` / post-mortem diagnostics.
-        """
-        state = self.manager.sandbox_states.get(inst.index)
-        if state is None:
-            return  # never created (runner finally-path safety)
-        try:
-            if self.manager._handle_of(state) is not None:
-                self.manager._kill_one(state)
-                state.torn_down = True
-        finally:
-            inst.is_alive = False
-            state.is_alive = False
+    # kill_one is inherited from E2BProvider (identical body; the duplicate
+    # lived here until the faststart contract moved the ephemeral verbs up).

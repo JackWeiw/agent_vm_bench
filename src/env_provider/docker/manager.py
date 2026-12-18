@@ -172,13 +172,17 @@ class SandboxManager(BaseSandboxManager):
             batch_id=batch_id,
         )
 
-    def _create_single(self, state: ContainerState, *, template: str | None = None) -> dict:
+    def _create_single(
+        self, state: ContainerState, *, metadata: dict[str, str] | None = None, template: str | None = None
+    ) -> dict:
         """Create one container; preserve the handle in ``state.docker_container``.
 
         Removes a stale same-name container first (handle 409 conflict), then
         runs the image with CPU/memory limits. The base runs the readiness
         probe after this returns success and maps the result onto
-        ``creation_metrics``.
+        ``creation_metrics``. ``metadata`` (faststart ownership tags) rides as
+        container labels -- operator visibility only; scoping stays by name
+        prefix, docker has no metadata-filtered list.
         """
         state.creation_metrics.status = BackendSandboxStatus.CREATING
         state.creation_metrics.submit_time = time.time()
@@ -213,6 +217,7 @@ class SandboxManager(BaseSandboxManager):
                 remove=False,  # Don't auto-remove
                 cpu_quota=int(self.config.cpu_limit * 100000),  # CPU quota in microseconds
                 mem_limit=self.config.memory_limit,
+                labels=dict(metadata) if metadata else None,
                 **pin_kwargs,
             )
 
